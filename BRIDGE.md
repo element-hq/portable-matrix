@@ -27,6 +27,61 @@ Towards XMPP it is Prosody's external component (XEP-0114, `tokio-xmpp` with the
 
 Synapse shares no server-side room with an XMPP user, so it does not cache their device list and proxies every keys query to the bridge. `m.device_list_update` EDUs are dead across this bridge, both ways: Synapse drops inbound ones for users it shares no room with (`incoming_device_list_update`, "but don't share a room"), only sends outbound ones to hosts in the user's rooms, and only puts users into sync's `device_lists.changed` by room membership. Boson rooms are never server-side rooms, so none of that fires. Device changes reach both sides through photon's own device-hash check on every message, which triggers a fresh keys query that Synapse proxies live.
 
+### 2a. One exchange, end to end
+
+Bob (`@bob:matrix.localhost`, a Matrix client on Synapse) sends alice (`alice@xmpp.localhost`, an XMPP client on Prosody) an encrypted to-device message, and alice answers. Matrix on the left, XMPP on the right, the bridge in the middle. Every hop is a dumb pipe: only the two clients can read the payloads.
+
+```mermaid
+sequenceDiagram
+    participant B as bob's client
+    participant S as Synapse<br/>matrix.localhost
+    participant G as bridge<br/>(xmpp.localhost to Synapse,<br/>matrix.localhost to Prosody)
+    participant P as Prosody<br/>xmpp.localhost
+    participant A as alice's client
+
+    Note over B,A: Matrix to XMPP: bob needs alice's keys, then sends
+    B->>S: POST /keys/query {@alice:xmpp.localhost}
+    S->>G: POST /_matrix/federation/v1/user/keys/query (X-Matrix signed)
+    G->>G: verify signature against Synapse's published key (cached)
+    G->>P: iq get, to alice@xmpp.localhost, pubsub items node ...:directory
+    P-->>G: one item per device {ts, device_keys, master_key, self_signing_key}
+    G-->>S: merged device_keys, master_keys, self_signing_keys
+    S-->>B: keys
+    B->>S: POST /keys/claim {@alice: {DEVICE: signed_curve25519}}
+    S->>G: POST .../user/keys/claim (X-Matrix signed)
+    G->>P: iq get, pubsub items node ...:keys, item id DEVICE
+    P-->>G: {one_time_keys, fallback_keys}
+    G-->>S: the fallback key for the algorithm
+    S-->>B: claimed key
+    B->>S: PUT /sendToDevice/{type}/{txn} {@alice: {DEVICE: olm/mls ciphertext}}
+    S->>G: PUT /_matrix/federation/v1/send/{txn}, EDU m.direct_to_device
+    G->>G: verify signature
+    G->>P: message type=chat from bob@matrix.localhost to alice@xmpp.localhost<br/><pm type=... device=DEVICE>json</pm><store/>
+    P->>P: MAM archives it (alice may be offline)
+    P->>A: message (now, or from MAM on alice's next login)
+
+    Note over B,A: XMPP to Matrix: alice needs bob's keys, then answers
+    A->>P: iq get, to bob@matrix.localhost, pubsub items node ...:directory
+    P->>G: routed to the matrix.localhost component
+    G->>S: POST /_matrix/federation/v1/user/keys/query {@bob: []} (X-Matrix signed)
+    S-->>G: device_keys, master_keys, self_signing_keys
+    G-->>P: iq result, one item id="server"
+    P-->>A: directory item
+    A->>P: iq get, pubsub items node ...:keys, item id DEVICE
+    P->>G: routed to the component
+    G->>S: POST .../user/keys/claim {@bob: {DEVICE: signed_curve25519}}
+    S-->>G: one claimed one-time key
+    G-->>P: iq result, the key as the item's fallback_keys entry
+    P-->>A: keys item
+    A->>P: message type=chat to bob@matrix.localhost<br/><pm type=... device=DEVICE>ciphertext</pm>
+    P->>G: routed to the component
+    G->>S: PUT /_matrix/federation/v1/send/{txn}, EDU m.direct_to_device<br/>sender @alice:xmpp.localhost (X-Matrix signed by the bridge)
+    S->>S: queued for bob's device
+    S-->>B: /sync to_device
+```
+
+Alice's first fetch of bob's directory and keys is live against Synapse each time (nothing is cached on the bridge); bob's fetches of alice's are proxied by Synapse every time because it shares no room with her (§2). Both clients re-check the other's device hash on every message, so a device change on either side causes exactly this key exchange again.
+
 ## 3. Trust
 
 Both directions carry real `X-Matrix` signatures. Inbound requests must name the one peer as origin and verify against a key from the peer's `/_matrix/key/v2/server` (itself checked against its own signature); the keys are fetched on the first request and refetched once when a signature fails, which covers rotation. A request that fails is answered `401 M_UNAUTHORIZED`. Nothing the bridge relays is readable to it: the payloads are Olm or MLS ciphertext, and the key material is public.
