@@ -39,6 +39,16 @@ Recipients and devices: `members(dag)` yields member ids; `accept_built`'s recip
 
 Presentation: `inject` rewrites member ids to their first locator's crypto user id in `sender`, member `state_key`, `m.room.power_levels.users` and `m.room.create.creator` before the events reach matrix-sdk-base. The base store and aurora keep seeing mxids; own-membership detection, member lists and timelines are untouched. The DAG stays canonical.
 
+## 4a. What implementing it added
+
+The DAG store rebuilds events from the event cache, which holds the aliased form. `alias_event` therefore keeps the originals of whatever it changed under `unsigned.photon_canonical`, and the store's `rebuild` restores them, so event ids still match.
+
+A membership change written by someone else (kick, ban, unban) copies the target's `account_key` and `locators` from their current member event. Without that the leave event cannot be aliased or routed, and the kicked member's own client never sees itself leave.
+
+A commit's MLS signer and a Welcome's signer are compared with the committer's locators, not its id. An event from a member key for a room we do not hold yet is not parked, since its binding cannot be checked without the room's state; the room request and repair bring it back.
+
+Members are addresses everywhere outside the DAG: `members()` already returns crypto users, so recipients, wanted devices, resync peers and repair needed no change. Only authoring, the own-id checks, the signer checks and injection touched member ids.
+
 ## 5. Order of work
 
 1. `photon::identity`: `member_id()`, `locators_of(room, member)`, `member_of(room, locator)`, `crypto_user(locator)`, member content helpers. Unit tests.
@@ -46,7 +56,7 @@ Presentation: `inject` rewrites member ids to their first locator's crypto user 
 3. Recipients, wanted devices, resync, invite fan-out through `locators_of`.
 4. Inject rewrite.
 5. Invite by address resolving to the invitee's member id; kick, ban, power levels.
-6. Turn it on: clients with cross-signing use member ids. Run the photon, fermion and XMPP suites and the aurora specs.
+6. Turn it on: clients with cross-signing use member ids. Run the photon, fermion and XMPP suites and the aurora specs. (Done 2026-11-07: SDK branch `matthew/portable-matrix/2-member-keys`; the fermion join test and both XMPP tests run with member keys.)
 7. Aurora: nothing for the UI; the invite box already takes an address.
 
 ## 6. Then the bridge
