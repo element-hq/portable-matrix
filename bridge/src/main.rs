@@ -10,7 +10,7 @@ mod xmpp;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use clap::Parser;
-use ruma::{OwnedServerName, signatures::Ed25519KeyPair};
+use ruma::{OwnedServerName, signatures::{Ed25519KeyPair, PublicKeyMap}};
 use tracing::info;
 
 #[derive(Parser, Debug)]
@@ -46,6 +46,8 @@ pub struct Bridge {
     pub key: Ed25519KeyPair,
     pub http: reqwest::Client,
     pub xmpp: xmpp::Outbound,
+    /// The peer's verify keys, fetched on the first request and on a failed one.
+    pub peer_keys: tokio::sync::Mutex<PublicKeyMap>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -97,6 +99,7 @@ async fn main() {
             .build()
             .expect("http client"),
         xmpp: outbound,
+        peer_keys: Default::default(),
     });
     info!(server = %bridge.server_name, peer = %bridge.peer_name, "portable-bridge");
 

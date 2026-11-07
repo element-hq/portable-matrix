@@ -5,15 +5,15 @@ use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    extract::{OriginalUri, Path, State},
+    http::{HeaderMap, Method, StatusCode, Uri, header::AUTHORIZATION},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use ruma::{
     CanonicalJsonObject, CanonicalJsonValue,
     serde::Base64,
-    signatures::sign_json,
+    signatures::{PublicKeyMap, PublicKeySet, sign_json, verify_json},
 };
 use serde_json::{Map, Value, json};
 use tracing::{debug, info, warn};
@@ -62,27 +62,70 @@ impl From<Error> for Fail {
     }
 }
 
-/// The `origin` of an `X-Matrix` header. Not verified: the dev rig is one
-/// homeserver on one host (BRIDGE.md §3).
-// ponytail: fetch the origin's key and verify the signature before this
-// faces anything but the dev rig.
-fn origin(headers: &HeaderMap, bridge: &Bridge) -> Result<(), Fail> {
+fn unauthorized(why: String) -> Fail {
+    Fail(StatusCode::UNAUTHORIZED, "M_UNAUTHORIZED", why)
+}
+
+/// Check the request's `X-Matrix` header: the origin is our one peer and the
+/// signature verifies against a key the peer publishes (BRIDGE.md §3).
+async fn authenticate(
+    bridge: &Bridge,
+    headers: &HeaderMap,
+    method: &Method,
+    uri: &Uri,
+    body: Option<&Value>,
+) -> Result<(), Fail> {
     let value = headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("X-Matrix "))
-        .ok_or_else(|| Fail(StatusCode::UNAUTHORIZED, "M_UNAUTHORIZED", "no X-Matrix".into()))?;
-    let origin = value
-        .split(',')
-        .filter_map(|p| p.split_once('='))
-        .find(|(k, _)| k.trim() == "origin")
-        .map(|(_, v)| v.trim().trim_matches('"').to_owned());
-    if origin.as_deref() != Some(bridge.peer_name.as_str()) {
-        return Err(Fail(
-            StatusCode::UNAUTHORIZED,
-            "M_UNAUTHORIZED",
-            format!("origin {origin:?} is not {}", bridge.peer_name),
-        ));
+        .ok_or_else(|| unauthorized("no X-Matrix".into()))?;
+    let param = |name: &str| {
+        value
+            .split(',')
+            .filter_map(|p| p.split_once('='))
+            .find(|(k, _)| k.trim() == name)
+            .map(|(_, v)| v.trim().trim_matches('"').to_owned())
+    };
+    let origin = param("origin").unwrap_or_default();
+    if origin != bridge.peer_name.as_str() {
+        return Err(unauthorized(format!("origin {origin:?} is not {}", bridge.peer_name)));
+    }
+    let (key, sig) = (
+        param("key").ok_or_else(|| unauthorized("no key".into()))?,
+        param("sig").ok_or_else(|| unauthorized("no sig".into()))?,
+    );
+
+    let mut signed = CanonicalJsonObject::new();
+    signed.insert("method".into(), CanonicalJsonValue::String(method.as_str().into()));
+    signed.insert(
+        "uri".into(),
+        CanonicalJsonValue::String(uri.path_and_query().map(|p| p.as_str()).unwrap_or("/").into()),
+    );
+    signed.insert("origin".into(), CanonicalJsonValue::String(origin.clone()));
+    if let Some(destination) = param("destination") {
+        signed.insert("destination".into(), CanonicalJsonValue::String(destination));
+    }
+    if let Some(body) = body {
+        let content = CanonicalJsonValue::try_from(body.clone())
+            .map_err(|e| unauthorized(format!("body is not canonical json: {e}")))?;
+        signed.insert("content".into(), content);
+    }
+    let mut by_key = CanonicalJsonObject::new();
+    by_key.insert(key.clone(), CanonicalJsonValue::String(sig));
+    let mut signatures = CanonicalJsonObject::new();
+    signatures.insert(origin, CanonicalJsonValue::Object(by_key));
+    signed.insert("signatures".into(), CanonicalJsonValue::Object(signatures));
+
+    // The peer may have rotated keys since we fetched: on failure, fetch once more.
+    let mut keys = bridge.peer_keys.lock().await;
+    let fresh = |keys: &PublicKeyMap| {
+        keys.get(bridge.peer_name.as_str()).is_some_and(|set| set.contains_key(&key))
+            && verify_json(keys, &signed).is_ok()
+    };
+    if !fresh(&keys) {
+        *keys = bridge.fetch_peer_keys().await?;
+        verify_json(&keys, &signed).map_err(|e| unauthorized(format!("bad signature: {e}")))?;
     }
     Ok(())
 }
@@ -116,10 +159,11 @@ async fn version() -> Json<Value> {
 async fn send(
     State(bridge): State<Arc<Bridge>>,
     Path(txn): Path<String>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, Fail> {
-    origin(&headers, &bridge)?;
+    authenticate(&bridge, &headers, &Method::PUT, &uri, Some(&body)).await?;
     let edus = body["edus"].as_array().cloned().unwrap_or_default();
     debug!(%txn, edus = edus.len(), "transaction");
     for edu in edus {
@@ -143,10 +187,11 @@ async fn send(
 
 async fn keys_query(
     State(bridge): State<Arc<Bridge>>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, Fail> {
-    origin(&headers, &bridge)?;
+    authenticate(&bridge, &headers, &Method::POST, &uri, Some(&body)).await?;
     let mut device_keys = Map::new();
     let mut master = Map::new();
     let mut self_signing = Map::new();
@@ -169,10 +214,11 @@ async fn keys_query(
 
 async fn keys_claim(
     State(bridge): State<Arc<Bridge>>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, Fail> {
-    origin(&headers, &bridge)?;
+    authenticate(&bridge, &headers, &Method::POST, &uri, Some(&body)).await?;
     let mut claimed = Map::new();
     for (user, devices) in body["one_time_keys"].as_object().into_iter().flatten() {
         let mut per_device = Map::new();
@@ -190,9 +236,10 @@ async fn keys_claim(
 async fn devices(
     State(bridge): State<Arc<Bridge>>,
     Path(user): Path<String>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, Fail> {
-    origin(&headers, &bridge)?;
+    authenticate(&bridge, &headers, &Method::GET, &uri, None).await?;
     let directory = bridge.xmpp.directory(&bridge, &user).await?;
     Ok(Json(keys::devices_response(&user, &directory)))
 }
@@ -200,6 +247,30 @@ async fn devices(
 // ---- the homeserver, called ----------------------------------------------
 
 impl Bridge {
+    /// The peer's verify keys from its `/_matrix/key/v2/server`, checked
+    /// against its own signature.
+    pub async fn fetch_peer_keys(&self) -> Result<PublicKeyMap, Error> {
+        let url = format!("{}/_matrix/key/v2/server", self.peer_url);
+        let answer: Value = self.http.get(&url).send().await?.error_for_status()?.json().await?;
+        if answer["server_name"] != self.peer_name.as_str() {
+            return Err(Error::Other(format!("key response names {}", answer["server_name"])));
+        }
+        let mut set = PublicKeySet::new();
+        for (id, key) in answer["verify_keys"].as_object().into_iter().flatten() {
+            if let Some(k) = key["key"].as_str() {
+                set.insert(id.clone(), Base64::parse(k).map_err(|e| Error::Other(e.to_string()))?);
+            }
+        }
+        let keys = PublicKeyMap::from([(self.peer_name.to_string(), set)]);
+        let object = CanonicalJsonValue::try_from(answer).map_err(|e| Error::Other(e.to_string()))?;
+        let CanonicalJsonValue::Object(object) = object else {
+            return Err(Error::Other("key response is not an object".into()));
+        };
+        verify_json(&keys, &object).map_err(|e| Error::Other(format!("key response: {e}")))?;
+        info!(keys = keys[self.peer_name.as_str()].len(), "fetched peer keys");
+        Ok(keys)
+    }
+
     /// A signed federation request to the homeserver.
     async fn federation(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Error> {
         let mut to_sign = CanonicalJsonObject::new();

@@ -6,7 +6,7 @@ Mixed rooms: `@bob:matrix.localhost` on a homeserver and `alice@xmpp.localhost` 
 
 One Rust binary, `portable-bridge`, in `portable-matrix/bridge`.
 
-Towards Matrix it is the homeserver for `xmpp.localhost`: it serves the server-server API a homeserver needs for to-device and keys, signs its requests with an ed25519 server key, and publishes that key at `/_matrix/key/v2/server`. Synapse discovers it by name (docker `--add-host xmpp.localhost`, port 8448, self-signed TLS, `federation_verify_certificates: false`). Request signing and the key response reuse `neutrino-event::sign` (`EventSigner::sign_request`, `sign_json`, `verify_key_response`) by path dependency on `../neutrino`.
+Towards Matrix it is the homeserver for `xmpp.localhost`: it serves the server-server API a homeserver needs for to-device and keys, signs its requests with an ed25519 server key, and publishes that key at `/_matrix/key/v2/server`. Synapse discovers it by name (docker `--add-host xmpp.localhost`, port 8448, self-signed TLS, `federation_verify_certificates: false`). Request signing, the key response and verification use ruma's `signatures` (neutrino-event could not be a path dependency: it pins a sha2 release candidate that xmpp-parsers cannot share).
 
 Towards XMPP it is Prosody's external component (XEP-0114, `tokio-xmpp` with the `component` feature) for the domain `matrix.localhost`. Every Matrix user is a JID under it: `@bob:matrix.localhost` is `bob@matrix.localhost`, which is exactly the SDK's existing JID mapping, so neither transport changes.
 
@@ -25,15 +25,15 @@ Towards XMPP it is Prosody's external component (XEP-0114, `tokio-xmpp` with the
 | `POST /user/keys/claim` | fetch the device's keys item, answer its fallback key (or a one-time key: nothing can consume it, as in the SDK) |
 | `GET /user/devices/{userId}` | the same directory read, as a device list with `stream_id` = the newest `ts` |
 
-Synapse shares no server-side room with an XMPP user, so it does not cache their device list and proxies every keys query to the bridge; device-list EDUs are not needed in v1. Changes in the other direction reach XMPP clients through photon's own device-hash check on every message.
+Synapse shares no server-side room with an XMPP user, so it does not cache their device list and proxies every keys query to the bridge. `m.device_list_update` EDUs are dead across this bridge, both ways: Synapse drops inbound ones for users it shares no room with (`incoming_device_list_update`, "but don't share a room"), only sends outbound ones to hosts in the user's rooms, and only puts users into sync's `device_lists.changed` by room membership. Boson rooms are never server-side rooms, so none of that fires. Device changes reach both sides through photon's own device-hash check on every message, which triggers a fresh keys query that Synapse proxies live.
 
 ## 3. Trust
 
-Outbound requests to Synapse carry a real `X-Matrix` signature. Inbound requests are accepted on their `X-Matrix` origin without verifying the signature, like neutrino on a trusted network; verifying against Synapse's published key is the first hardening step. Nothing the bridge relays is readable to it: the payloads are Olm or MLS ciphertext, and the key material is public.
+Both directions carry real `X-Matrix` signatures. Inbound requests must name the one peer as origin and verify against a key from the peer's `/_matrix/key/v2/server` (itself checked against its own signature); the keys are fetched on the first request and refetched once when a signature fails, which covers rotation. A request that fails is answered `401 M_UNAUTHORIZED`. Nothing the bridge relays is readable to it: the payloads are Olm or MLS ciphertext, and the key material is public.
 
 ## 4. Rooms
 
-A boson room created on the Matrix side normally names an arbiter on the creator's homeserver, which an XMPP member cannot reach. Mixed rooms are created with no arbiter (as portable rooms already are); the Matrix client gets a switch for it. Without an arbiter both sides resolve forks by the lowest epoch id (MSC §5.5).
+A boson room created on the Matrix side normally names an arbiter on the creator's homeserver, which an XMPP member cannot reach. Aurora on this branch creates every room without one (`photonSetArbiterRooms(false)` at startup; the SDK default and boson's arbiter tests are untouched). Without an arbiter both sides resolve forks by the lowest epoch id (MSC §5.5).
 
 ## 5. Dev rig
 
@@ -41,7 +41,9 @@ A boson room created on the Matrix side normally names an arbiter on the creator
 
 ## 6. Status
 
-2026-11-07: the Rust test `test_a_matrix_user_and_an_xmpp_user_share_a_room_over_the_bridge` passes against the dev rig: bob on Synapse invites alice on Prosody, alice joins from the Welcome, both read each other. The bridge is `cargo run` in `bridge/`; `neutrino-event` could not be a path dependency (it pins a sha2 release candidate that xmpp-parsers cannot share), so request signing uses ruma's `signatures` feature instead.
+2026-11-07: the Rust test `test_a_matrix_user_and_an_xmpp_user_share_a_room_over_the_bridge` passes against the dev rig: bob on Synapse invites alice on Prosody, alice joins from the Welcome, both read each other. The bridge is `cargo run` in `bridge/`.
+
+2026-11-07, later: inbound signature verification is in; a forged signature gets 401 and the suite still passes. Device-list EDUs were investigated and dropped as a no-op (§2).
 
 ## 7. Not in v1
 
