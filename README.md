@@ -49,6 +49,10 @@ Known limits: key claims from XMPP take fallback keys only (nothing can consume 
 
 Step 4 (2026-11-07): the SDK carries boson through a plain directory (`FS.md`), multiverse (the rust-sdk TUI) is the folder client, and `portable-bridge --folder` bridges it to Synapse. Branch `matthew/portable-matrix/3-fs` of the SDK. `FS.md` §5 has the run steps; `photon/folder.spec.ts` in aurora-testing is the browser-plus-TUI demo.
 
+## Email, XMPP and Matrix in one room
+
+Step 6 (2026-11-07): the bridge became a hub (`BRIDGE.md` §8): the homeserver, Prosody and Stalwart are each a side owning a domain, and the bridge relays between any two. `DEMO.md` runs bob in aurora on Synapse, alice in aurora on Prosody and carol in multiverse over IMAP, in one room, with the bridge's wire logs tailed per protocol. The Rust test `trio::` covers the same.
+
 ## Boson over email
 
 Step 5 (2026-11-07): the SDK carries boson by SMTP and IMAP (`EMAIL.md`), with keys handled the Autocrypt way (every mail carries its sender's directory; first contact and one-time keys are request and reply mails). Stalwart is the dev mail server (`stalwart/up.sh`), multiverse takes `--imap`, and `portable-bridge --imap` bridges it to Synapse. Branch `matthew/portable-matrix/4-email` of the SDK. `EMAIL.md` §6 has the run steps; `photon/email.spec.ts` in aurora-testing is the browser-plus-TUI demo.

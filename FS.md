@@ -48,7 +48,7 @@ Device-list EDUs are as dead here as for XMPP (`BRIDGE.md` §2).
 
 ```
 portable-matrix/synapse/up.sh                       # matrix.localhost, resolves fs.localhost to the host
-cd portable-matrix/bridge && PM_SERVER_NAME=fs.localhost PM_FOLDER=$PWD/../folder cargo run
+cd portable-matrix/bridge && PM_FOLDER=$PWD/../folder cargo run    # plus XMPP by default; --no-xmpp without Prosody
 cd sdk-portable && cargo build -p multiverse
 sdk-portable/target/debug/multiverse --folder portable-matrix/folder --user @alice:fs.localhost fs.localhost /tmp/alice
 ```

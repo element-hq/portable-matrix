@@ -1,4 +1,4 @@
-# The bridge: Matrix federation on one side, an XMPP component on the other
+# The bridge: Matrix federation on one side, an XMPP component (or a folder, or a mailbox) on the other
 
 Mixed rooms: `@bob:matrix.localhost` on a homeserver and `alice@xmpp.localhost` on Prosody in one boson room. With member keys in the DAG the room itself needs nothing from the bridge; what crosses it is to-device traffic and key material, both opaque. The bridge is a domain-specific server-to-server relay, not an appservice and not a general XMPP bridge.
 
@@ -99,6 +99,17 @@ A boson room created on the Matrix side normally names an arbiter on the creator
 2026-11-07: the Rust test `test_a_matrix_user_and_an_xmpp_user_share_a_room_over_the_bridge` passes against the dev rig: bob on Synapse invites alice on Prosody, alice joins from the Welcome, both read each other. The bridge is `cargo run` in `bridge/`.
 
 2026-11-07, later: inbound signature verification is in; a forged signature gets 401 and the suite still passes. Device-list EDUs were investigated and dropped as a no-op (§2).
+
+## 8. The hub (2026-11-07)
+
+The bridge is now a hub: every side owns a domain, and traffic for `@x:domain` goes to the side that owns `domain`, whichever side it came from. The homeserver is a side like the others (`Side::Matrix`), so `@alice:xmpp.localhost`, `@bob:matrix.localhost` and `@carol:mail.localhost` can share one room, with the bridge relaying every pair. What changed per side:
+
+- Matrix: the bridge is the homeserver for every non-Matrix domain at once, on the one :8448. One key pair is published under whichever name Synapse asks for (the `Host` header of `/_matrix/key/v2/server`), and requests to Synapse go out signed as the sender's domain, which Synapse requires of a to-device EDU's origin.
+- XMPP: one external component per foreign domain (`matrix.localhost`, `mail.localhost`, `fs.localhost` in `prosody.cfg.lua`), so Prosody routes `carol@mail.localhost` to the bridge; a stanza goes out through the component its `from` belongs to.
+- Email: the `bridge` mailbox is the catch-all for every foreign domain, and a mail from the bridge carries the directory of its sender's real side (a PEP read for an XMPP sender, a keys query for a Matrix one).
+- Folder: the bridge materialises the users of every other domain.
+
+Flags: `--xmpp-domain` (on unless `--no-xmpp`), `--folder DIR` and `--imap HOST:PORT` add sides; `PM_SERVER_NAME` is gone. `--tap DIR` (default `traffic/`) writes one wire log per protocol (`matrix.log`, `xmpp.log`, `email.log`: the federation JSON, the stanza XML, the mails with their bodies decoded) for `tail -f` during a demo. The Rust test `trio::test_matrix_xmpp_and_email_users_share_one_room` runs all three.
 
 ## 7. Not in v1
 

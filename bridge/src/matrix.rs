@@ -1,5 +1,6 @@
-//! The Matrix side: the server-server API a homeserver needs from
-//! `xmpp.localhost` (served), and the same API on the homeserver (called).
+//! The Matrix side: the server-server API a homeserver needs from the
+//! bridge's domains (served, one key pair under every name), and the same
+//! API on the homeserver (called, as whichever domain the sender is on).
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -18,7 +19,10 @@ use ruma::{
 use serde_json::{Map, Value, json};
 use tracing::{debug, info, warn};
 
-use crate::{Bridge, Error, keys};
+use crate::{
+    Bridge, Error, domain_of, keys,
+    tap::{self, Dir, Proto},
+};
 
 const KEY_ID: &str = "ed25519:1";
 
@@ -31,8 +35,8 @@ pub async fn serve(bridge: Arc<Bridge>, listen: SocketAddr) {
         .route("/_matrix/federation/v1/user/keys/query", post(keys_query))
         .route("/_matrix/federation/v1/user/keys/claim", post(keys_claim))
         .route("/_matrix/federation/v1/user/devices/{user}", get(devices))
-        .with_state(bridge);
-    let cert = rcgen::generate_simple_self_signed(vec!["xmpp.localhost".to_owned()])
+        .with_state(bridge.clone());
+    let cert = rcgen::generate_simple_self_signed(bridge.our_domains().map(str::to_owned).collect::<Vec<String>>())
         .expect("self-signed certificate");
     let tls = axum_server::tls_rustls::RustlsConfig::from_der(
         vec![cert.cert.der().to_vec()],
@@ -106,6 +110,12 @@ async fn authenticate(
     if let Some(destination) = param("destination") {
         signed.insert("destination".into(), CanonicalJsonValue::String(destination));
     }
+    tap::log(
+        Proto::Matrix,
+        Dir::In,
+        &format!("{method} {uri}  (from {origin})"),
+        &body.map(|b| serde_json::to_string_pretty(b).unwrap_or_default()).unwrap_or_default(),
+    );
     if let Some(body) = body {
         let content = CanonicalJsonValue::try_from(body.clone())
             .map_err(|e| unauthorized(format!("body is not canonical json: {e}")))?;
@@ -134,9 +144,15 @@ fn public_key(bridge: &Bridge) -> String {
     Base64::<ruma::serde::base64::Standard>::new(bridge.key.public_key().to_vec()).encode()
 }
 
-async fn server_keys(State(bridge): State<Arc<Bridge>>) -> Json<Value> {
+/// Our keys under the name the homeserver asked for (its `Host` header):
+/// one key pair serves every domain the bridge is.
+async fn server_keys(State(bridge): State<Arc<Bridge>>, headers: HeaderMap) -> Json<Value> {
+    let host = headers.get("host").and_then(|h| h.to_str().ok()).unwrap_or_default();
+    let name = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
+    let name = bridge.our_domains().find(|d| *d == name).unwrap_or_else(|| bridge.our_domains().next().unwrap_or("")).to_owned();
+    tap::log(Proto::Matrix, Dir::In, &format!("GET /_matrix/key/v2/server  (as {name})"), "");
     let mut obj: CanonicalJsonObject = CanonicalJsonObject::new();
-    obj.insert("server_name".into(), CanonicalJsonValue::String(bridge.server_name.to_string()));
+    obj.insert("server_name".into(), CanonicalJsonValue::String(name.clone()));
     obj.insert(
         "valid_until_ts".into(),
         CanonicalJsonValue::Integer((keys::now_ms() + 24 * 3600 * 1000).try_into().unwrap_or_default()),
@@ -147,7 +163,7 @@ async fn server_keys(State(bridge): State<Arc<Bridge>>) -> Json<Value> {
     verify.insert(KEY_ID.into(), CanonicalJsonValue::Object(key));
     obj.insert("verify_keys".into(), CanonicalJsonValue::Object(verify));
     obj.insert("old_verify_keys".into(), CanonicalJsonValue::Object(CanonicalJsonObject::new()));
-    sign_json(bridge.server_name.as_str(), &bridge.key, &mut obj).expect("signable");
+    sign_json(&name, &bridge.key, &mut obj).expect("signable");
     Json(serde_json::to_value(CanonicalJsonValue::Object(obj)).expect("json"))
 }
 
@@ -180,7 +196,7 @@ async fn send(
             continue;
         };
         let message_id = content["message_id"].as_str().unwrap_or(&txn);
-        bridge.side.deliver(&bridge, sender, ev_type, message_id, messages).await;
+        bridge.deliver(sender, ev_type, message_id, messages).await;
     }
     Ok(Json(json!({ "pdus": {} })))
 }
@@ -196,7 +212,7 @@ async fn keys_query(
     let mut master = Map::new();
     let mut self_signing = Map::new();
     for user in body["device_keys"].as_object().map(|m| m.keys()).into_iter().flatten() {
-        let directory = bridge.side.directory(&bridge, user).await?;
+        let directory = bridge.directory(user).await?;
         device_keys.insert(user.clone(), Value::Object(directory.device_keys.into_iter().collect()));
         if let Some(k) = directory.master_key {
             master.insert(user.clone(), k);
@@ -224,7 +240,7 @@ async fn keys_claim(
         let mut per_device = Map::new();
         for (device, algorithm) in devices.as_object().into_iter().flatten() {
             let algorithm = algorithm.as_str().unwrap_or("signed_curve25519");
-            if let Some((id, key)) = bridge.side.claim(&bridge, user, device, algorithm).await? {
+            if let Some((id, key)) = bridge.claim(user, device, algorithm).await? {
                 per_device.insert(device.clone(), json!({ id: key }));
             }
         }
@@ -240,7 +256,7 @@ async fn devices(
     headers: HeaderMap,
 ) -> Result<Json<Value>, Fail> {
     authenticate(&bridge, &headers, &Method::GET, &uri, None).await?;
-    let directory = bridge.side.directory(&bridge, &user).await?;
+    let directory = bridge.directory(&user).await?;
     Ok(Json(keys::devices_response(&user, &directory)))
 }
 
@@ -271,32 +287,38 @@ impl Bridge {
         Ok(keys)
     }
 
-    /// A signed federation request to the homeserver.
-    async fn federation(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Error> {
+    /// A signed federation request to the homeserver, as `origin` (one of
+    /// our domains).
+    async fn federation(&self, origin: &str, method: &str, path: &str, body: Option<Value>) -> Result<Value, Error> {
         let mut to_sign = CanonicalJsonObject::new();
         to_sign.insert("method".into(), CanonicalJsonValue::String(method.into()));
         to_sign.insert("uri".into(), CanonicalJsonValue::String(path.into()));
-        to_sign.insert("origin".into(), CanonicalJsonValue::String(self.server_name.to_string()));
+        to_sign.insert("origin".into(), CanonicalJsonValue::String(origin.into()));
         to_sign.insert("destination".into(), CanonicalJsonValue::String(self.peer_name.to_string()));
         if let Some(body) = &body {
             let content = CanonicalJsonValue::try_from(body.clone())
                 .map_err(|e| Error::Other(format!("body is not canonical json: {e}")))?;
             to_sign.insert("content".into(), content);
         }
-        sign_json(self.server_name.as_str(), &self.key, &mut to_sign)
-            .map_err(|e| Error::Other(e.to_string()))?;
+        sign_json(origin, &self.key, &mut to_sign).map_err(|e| Error::Other(e.to_string()))?;
         let sig = to_sign
             .get("signatures")
             .and_then(|s| s.as_object())
-            .and_then(|s| s.get(self.server_name.as_str()))
+            .and_then(|s| s.get(origin))
             .and_then(|s| s.as_object())
             .and_then(|s| s.get(KEY_ID))
             .and_then(|s| s.as_str())
             .ok_or_else(|| Error::Other("no signature produced".into()))?
             .to_owned();
         let auth = format!(
-            "X-Matrix origin=\"{}\",destination=\"{}\",key=\"{KEY_ID}\",sig=\"{sig}\"",
-            self.server_name, self.peer_name
+            "X-Matrix origin=\"{origin}\",destination=\"{}\",key=\"{KEY_ID}\",sig=\"{sig}\"",
+            self.peer_name
+        );
+        tap::log(
+            Proto::Matrix,
+            Dir::Out,
+            &format!("{method} {path}  (as {origin})"),
+            &body.as_ref().map(|b| serde_json::to_string_pretty(b).unwrap_or_default()).unwrap_or_default(),
         );
         let url = format!("{}{path}", self.peer_url);
         let mut request = match method {
@@ -311,13 +333,21 @@ impl Bridge {
         let response = request.send().await?;
         let status = response.status();
         let text = response.text().await?;
+        tap::log(Proto::Matrix, Dir::In, &format!("{status} for {method} {path}"), &pretty(&text));
         if !status.is_success() {
             return Err(Error::Peer { status: status.as_u16(), body: text });
         }
         Ok(serde_json::from_str(&text)?)
     }
 
-    /// One `m.direct_to_device` EDU in a transaction of its own.
+    /// The domain federation requests about `user` go out as: any of ours.
+    fn origin_for(&self, user: &str) -> String {
+        let domain = domain_of(user);
+        self.our_domains().find(|d| *d == domain).or_else(|| self.our_domains().next()).unwrap_or("").to_owned()
+    }
+
+    /// One `m.direct_to_device` EDU in a transaction of its own, from the
+    /// sender's domain.
     pub async fn send_to_device(
         &self,
         sender: &str,
@@ -326,8 +356,9 @@ impl Bridge {
         messages: Value,
     ) -> Result<(), Error> {
         let txn = format!("{}-{}", keys::now_ms(), rand::random::<u32>());
+        let origin = self.origin_for(sender);
         let body = json!({
-            "origin": self.server_name,
+            "origin": origin,
             "origin_server_ts": keys::now_ms(),
             "pdus": [],
             "edus": [{
@@ -340,7 +371,7 @@ impl Bridge {
                 },
             }],
         });
-        self.federation("PUT", &format!("/_matrix/federation/v1/send/{txn}"), Some(body)).await?;
+        self.federation(&origin, "PUT", &format!("/_matrix/federation/v1/send/{txn}"), Some(body)).await?;
         Ok(())
     }
 
@@ -349,6 +380,7 @@ impl Bridge {
     pub async fn directory_of(&self, user: &str) -> Result<keys::Directory, Error> {
         let answer = self
             .federation(
+                &self.origin_for(user),
                 "POST",
                 "/_matrix/federation/v1/user/keys/query",
                 Some(json!({ "device_keys": { user: [] } })),
@@ -358,19 +390,20 @@ impl Bridge {
     }
 
     /// Claim one key for a homeserver user's device.
-    pub async fn claim(&self, user: &str, device: &str) -> Result<keys::KeyPool, Error> {
+    pub async fn claim_of(&self, user: &str, device: &str) -> Result<Option<(String, Value)>, Error> {
         let answer = self
             .federation(
+                &self.origin_for(user),
                 "POST",
                 "/_matrix/federation/v1/user/keys/claim",
                 Some(json!({ "one_time_keys": { user: { device: "signed_curve25519" } } })),
             )
             .await?;
         let claimed = answer["one_time_keys"][user][device].as_object().cloned().unwrap_or_default();
-        Ok(claimed
-            .iter()
-            .next()
-            .map(|(id, key)| keys::KeyPool::of_claimed(id, key))
-            .unwrap_or_default())
+        Ok(claimed.iter().next().map(|(id, key)| (id.clone(), key.clone())))
     }
+}
+
+fn pretty(text: &str) -> String {
+    serde_json::from_str::<Value>(text).and_then(|v| serde_json::to_string_pretty(&v)).unwrap_or_else(|_| text.to_owned())
 }

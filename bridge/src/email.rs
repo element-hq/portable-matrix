@@ -1,6 +1,6 @@
 //! The email side: a mailbox on the mail server that is the catch-all for
-//! the homeserver's domain, so `bob@matrix.localhost` is read and written
-//! by the bridge (`EMAIL.md`). Keys travel the Autocrypt way, as the SDK's
+//! the foreign domains, so `bob@matrix.localhost` and `alice@xmpp.localhost`
+//! are read and written by the bridge (`EMAIL.md`). Keys travel the Autocrypt way, as the SDK's
 //! email transport expects: every mail carries its sender's directory, and
 //! keys and claims are request mails answered by reply mails.
 
@@ -21,16 +21,21 @@ use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 use tracing::{debug, info, warn};
 
-use crate::{Bridge, Error, folder::Letter, keys::Directory};
+use crate::{
+    Bridge, Error,
+    folder::Letter,
+    keys::Directory,
+    tap::{self, Dir, Proto},
+};
 
 const POLL: Duration = Duration::from_secs(1);
 /// How long a request waits for its reply (the mail user must be online).
 const WAIT: Duration = Duration::from_secs(10);
 const RECONNECT: Duration = Duration::from_secs(3);
-/// How often a homeserver user's directory is re-read from the homeserver.
+/// How often a foreign user's directory is re-read from their side.
 const REFRESH: Duration = Duration::from_secs(15);
 const SUBJECT: &str = "boson";
-/// The device the bridge speaks as for a homeserver user.
+/// The device the bridge speaks as for a foreign user.
 const DEVICE: &str = "server";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,7 +73,7 @@ pub struct Email {
     /// Mail users' directory items, by user and sending device.
     known: Mutex<HashMap<String, BTreeMap<String, Directory>>>,
     pending: Mutex<HashMap<String, oneshot::Sender<Envelope>>>,
-    /// Homeserver users' directories, as last read.
+    /// Foreign users' directories, as last read.
     published: Mutex<HashMap<String, (Instant, Directory)>>,
 }
 
@@ -110,21 +115,21 @@ impl Email {
         }
     }
 
-    /// A homeserver user's directory, from the homeserver at most every
+    /// A foreign user's directory, from their side at most every
     /// [`REFRESH`]; it rides on every mail sent as them.
-    async fn homeserver_directory(&self, bridge: &Bridge, user: &str) -> Directory {
+    async fn foreign_directory(&self, bridge: &Bridge, user: &str) -> Directory {
         if let Some((at, directory)) = self.published.lock().unwrap().get(user)
             && at.elapsed() < REFRESH
         {
             return directory.clone();
         }
-        match bridge.directory_of(user).await {
+        match bridge.directory(user).await {
             Ok(directory) => {
                 self.published.lock().unwrap().insert(user.to_owned(), (Instant::now(), directory.clone()));
                 directory
             }
             Err(e) => {
-                warn!(%user, error = %e, "homeserver directory not read");
+                warn!(%user, error = %e, "foreign directory not read");
                 Directory::default()
             }
         }
@@ -141,6 +146,7 @@ impl Email {
             .subject(SUBJECT)
             .body(serde_json::to_string(envelope)?)
             .map_err(|x| e(&x))?;
+        tap::log(Proto::Email, Dir::Out, &format!("SMTP {from} -> {to}"), &readable(&mail.formatted()));
         if let Err(first) = self.smtp.send(mail.clone()).await {
             debug!(error = %first, "send failed, retrying");
             self.smtp.send(mail).await.map_err(|x| e(&x))?;
@@ -208,12 +214,9 @@ impl Email {
             .and_then(|k| Some((k.get("id")?.as_str()?.to_owned(), k.get("key")?.clone()))))
     }
 
-    /// Mail a homeserver user's to-device message to each mail user.
+    /// Mail a foreign user's to-device message to each mail user.
     pub async fn deliver(&self, bridge: &Bridge, sender: &str, ev_type: &str, messages: &Map<String, Value>) {
         for (user, devices) in messages {
-            if !user.ends_with(&format!(":{}", bridge.server_name)) {
-                continue;
-            }
             let mut groups: Vec<(Vec<String>, &Value)> = Vec::new();
             for (device, content) in devices.as_object().into_iter().flatten() {
                 match groups.iter_mut().find(|(_, c)| *c == content) {
@@ -225,7 +228,7 @@ impl Email {
                 let envelope = Envelope {
                     kind: Kind::ToDevice,
                     device: DEVICE.to_owned(),
-                    directory: self.homeserver_directory(bridge, sender).await,
+                    directory: self.foreign_directory(bridge, sender).await,
                     request: None,
                     reply: None,
                     letter: Some(Letter {
@@ -275,19 +278,17 @@ impl Email {
                 for device in letter.device.split(',') {
                     devices.insert(device.to_owned(), letter.content.clone());
                 }
-                let messages = json!({ &to: devices });
+                let messages = Map::from_iter([(to, Value::Object(devices))]);
                 // Not the mail's Message-ID: the homeserver takes a repeated
                 // id for a replay, and not every path adds one.
                 let id = format!("{}-{:08x}", crate::keys::now_ms(), rand::random::<u32>());
-                if let Err(e) = bridge.send_to_device(&letter.sender, &letter.event_type, &id, messages).await {
-                    warn!(%to, error = %e, "letter not delivered to the homeserver");
-                }
+                bridge.deliver(&letter.sender, &letter.event_type, &id, &messages).await;
             }
             Kind::KeysRequest => {
                 let reply = Envelope {
                     kind: Kind::Keys,
                     device: DEVICE.to_owned(),
-                    directory: self.homeserver_directory(bridge, &to).await,
+                    directory: self.foreign_directory(bridge, &to).await,
                     request: None,
                     reply: envelope.request,
                     letter: None,
@@ -300,8 +301,9 @@ impl Email {
             Kind::ClaimRequest => {
                 let wanted = envelope.claim.unwrap_or_default();
                 let device = wanted.get("device").and_then(Value::as_str).unwrap_or_default();
-                let claim = match bridge.claim(&to, device).await {
-                    Ok(pool) => pool.fallback_keys.iter().next().map(|(id, key)| json!({ "id": id, "key": key })),
+                let algorithm = wanted.get("algorithm").and_then(Value::as_str).unwrap_or("signed_curve25519");
+                let claim = match bridge.claim(&to, device, algorithm).await {
+                    Ok(key) => key.map(|(id, key)| json!({ "id": id, "key": key })),
                     Err(e) => {
                         warn!(%to, %device, error = %e, "claim failed");
                         None
@@ -310,7 +312,7 @@ impl Email {
                 let reply = Envelope {
                     kind: Kind::Claim,
                     device: DEVICE.to_owned(),
-                    directory: self.homeserver_directory(bridge, &to).await,
+                    directory: self.foreign_directory(bridge, &to).await,
                     request: None,
                     reply: envelope.request,
                     letter: None,
@@ -357,6 +359,7 @@ impl Email {
                     raw
                 };
                 if let Some(raw) = raw {
+                    tap::log(Proto::Email, Dir::In, &format!("IMAP {} uid {uid}", self.login), &readable(&raw));
                     self.handle(bridge, &raw).await;
                 }
                 let mut stored =
@@ -368,9 +371,32 @@ impl Email {
     }
 }
 
+/// A mail for the wire log: the headers that matter and the body decoded
+/// (lettre sends it quoted-printable) and pretty-printed.
+fn readable(raw: &[u8]) -> String {
+    let Some(mail) = MessageParser::default().parse(raw) else { return String::from_utf8_lossy(raw).into_owned() };
+    let text = String::from_utf8_lossy(raw);
+    let mut out: String = text
+        .lines()
+        .take_while(|l| !l.is_empty())
+        .filter(|l| ["From:", "To:", "Subject:", "Date:", "Content-Transfer-Encoding:"].iter().any(|h| l.starts_with(h)))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    out.push('\n');
+    let body = mail.body_text(0).unwrap_or_default();
+    out.push_str(
+        &serde_json::from_str::<Value>(&body)
+            .and_then(|v| serde_json::to_string_pretty(&v))
+            .unwrap_or_else(|_| body.into_owned()),
+    );
+    out
+}
+
 /// Read the bridge's mailbox for as long as the bridge runs.
-pub async fn run(bridge: Arc<Bridge>) {
-    let crate::Side::Email(email) = &bridge.side else { return };
+pub async fn run(bridge: Arc<Bridge>, domain: String) {
+    let Some(crate::Side::Email(email)) = bridge.sides.iter().find(|(d, _)| *d == domain).map(|(_, s)| s) else {
+        return;
+    };
     loop {
         if let Err(e) = email.mailbox(&bridge).await {
             warn!(error = %e, "imap session ended");

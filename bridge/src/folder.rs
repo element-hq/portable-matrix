@@ -137,12 +137,9 @@ impl Folder {
         pool.claim(algorithm).map(|(id, key)| (id.clone(), key.clone()))
     }
 
-    /// Leave a homeserver user's to-device message in each folder user's inbox.
-    pub fn deliver(&self, bridge: &Bridge, sender: &str, ev_type: &str, messages: &Map<String, Value>) {
+    /// Leave a foreign user's to-device message in each folder user's inbox.
+    pub fn deliver(&self, sender: &str, ev_type: &str, messages: &Map<String, Value>) {
         for (user, devices) in messages {
-            if !user.ends_with(&format!(":{}", bridge.server_name)) {
-                continue;
-            }
             let Some(inbox) = user_dir(&self.root, user).map(|d| d.join("inbox")) else { continue };
             // One letter per distinct content, naming every device it is for.
             let mut groups: Vec<(Vec<String>, &Value)> = Vec::new();
@@ -167,16 +164,16 @@ impl Folder {
         }
     }
 
-    /// The homeserver users the folder knows: every `users/*@<peer>` folder
-    /// (the SDK creates one the first time it asks for a user's keys).
-    fn peer_users(&self, bridge: &Bridge) -> Vec<String> {
-        let suffix = format!("@{}", bridge.peer_name);
+    /// The foreign users the folder knows: every `users/*@<other domain>`
+    /// folder (the SDK creates one the first time it asks for a user's keys).
+    fn peer_users(&self, bridge: &Bridge, own: &str) -> Vec<String> {
+        let foreign: Vec<&str> = bridge.domains_except(own).collect();
         fs::read_dir(self.root.join("users"))
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.ends_with(&suffix))
+            .filter(|n| n.split_once('@').is_some_and(|(_, d)| foreign.contains(&d)))
             .filter_map(|n| user_of(&n))
             .collect()
     }
@@ -193,10 +190,10 @@ impl Folder {
             .is_none_or(|(at, _)| at.elapsed() >= REFRESH);
         let Some(dir) = user_dir(&self.root, user) else { return };
         if due {
-            let directory = match bridge.directory_of(user).await {
+            let directory = match bridge.directory(user).await {
                 Ok(d) => d,
                 Err(e) => {
-                    warn!(%user, error = %e, "homeserver directory not read");
+                    warn!(%user, error = %e, "foreign directory not read");
                     return;
                 }
             };
@@ -227,16 +224,16 @@ impl Folder {
             let _ = fs::create_dir_all(&otk);
             let mut have = json_names(&otk).len();
             while have < OTK_TARGET {
-                let pool = match bridge.claim(user, &device).await {
-                    Ok(pool) => pool,
+                let claimed = match bridge.claim(user, &device, "signed_curve25519").await {
+                    Ok(claimed) => claimed,
                     Err(e) => {
                         warn!(%user, %device, error = %e, "claim failed");
                         break;
                     }
                 };
-                let Some((id, key)) = pool.fallback_keys.iter().next() else { break };
+                let Some((id, key)) = claimed else { break };
                 let file = otk.join(format!("{:08x}.json", rand::random::<u32>()));
-                if let Err(e) = write_json(&file, &OneTimeKey { id: id.clone(), key: key.clone() }) {
+                if let Err(e) = write_json(&file, &OneTimeKey { id, key }) {
                     warn!(error = %e, "one-time key not written");
                     break;
                 }
@@ -265,11 +262,9 @@ impl Folder {
             for device in letter.device.split(',') {
                 devices.insert(device.to_owned(), letter.content.clone());
             }
-            let messages = json!({ user: devices });
+            let messages = Map::from_iter([(user.to_owned(), Value::Object(devices))]);
             debug!(%user, from = %letter.sender, ev_type = %letter.event_type, "letter forwarded");
-            if let Err(e) = bridge.send_to_device(&letter.sender, &letter.event_type, &name, messages).await {
-                warn!(%user, error = %e, "letter not delivered to the homeserver");
-            }
+            bridge.deliver(&letter.sender, &letter.event_type, &name, &messages).await;
         }
         if moved {
             let snapshot = {
@@ -285,8 +280,10 @@ impl Folder {
 }
 
 /// Poll the folder for as long as the bridge runs.
-pub async fn run(bridge: Arc<Bridge>) {
-    let crate::Side::Folder(folder) = &bridge.side else { return };
+pub async fn run(bridge: Arc<Bridge>, domain: String) {
+    let Some(crate::Side::Folder(folder)) = bridge.sides.iter().find(|(d, _)| *d == domain).map(|(_, s)| s) else {
+        return;
+    };
     let _ = fs::create_dir_all(folder.root.join("users"));
     let (wake, mut woken) = tokio::sync::mpsc::unbounded_channel::<()>();
     let _watcher = {
@@ -302,7 +299,7 @@ pub async fn run(bridge: Arc<Bridge>) {
     };
     info!(root = %folder.root.display(), "folder side watching");
     loop {
-        for user in folder.peer_users(&bridge) {
+        for user in folder.peer_users(&bridge, &domain) {
             folder.publish(&bridge, &user).await;
             folder.forward(&bridge, &user).await;
         }

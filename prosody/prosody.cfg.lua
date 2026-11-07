@@ -33,12 +33,17 @@ websocket_frame_buffer_limit = 16 * 1024 * 1024
 websocket_frame_fragment_limit = 256
 -- No mod_offline: MAM is the single store-and-forward path (see DESIGN.md §8.3).
 
--- The bridge (portable-matrix/bridge) is the external component for the
--- Matrix domain: bob@matrix.localhost is @bob:matrix.localhost.
+-- The bridge (portable-matrix/bridge) is the external component for every
+-- foreign domain: bob@matrix.localhost is @bob:matrix.localhost,
+-- carol@mail.localhost is @carol:mail.localhost.
 component_ports = { 5347 }
 component_interfaces = { "*", "::" }
 
 VirtualHost "xmpp.localhost"
 
 Component "matrix.localhost"
+    component_secret = os.getenv("PM_COMPONENT_SECRET") or "secret"
+Component "mail.localhost"
+    component_secret = os.getenv("PM_COMPONENT_SECRET") or "secret"
+Component "fs.localhost"
     component_secret = os.getenv("PM_COMPONENT_SECRET") or "secret"

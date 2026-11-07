@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The mail side of a mixed room (EMAIL.md): Stalwart as both MTA and IMAP
-# server, hosting mail.localhost (alice's side) and matrix.localhost (the
-# bridge's side, catch-all into the `bridge` mailbox). Clear-text ports:
+# server, hosting mail.localhost (the mail users) and the foreign domains
+# matrix.localhost, xmpp.localhost and fs.localhost (catch-all into the
+# `bridge` mailbox). Clear-text ports:
 # SMTP submission 1587, IMAP 1143, admin http://localhost:18080 (admin/secret).
 # Accounts alice/bob/carol/dave:secret on mail.localhost (alice is also the
 # domain's catch-all, so @alice-<anything>:mail.localhost lands with her).
@@ -20,10 +21,10 @@ for _ in $(seq 1 30); do
 done
 api() { curl -s -u admin:secret -X POST http://localhost:18080/api/principal -H 'content-type: application/json' -d "$1" >/dev/null; }
 api '{"type":"domain","name":"mail.localhost"}'
-api '{"type":"domain","name":"matrix.localhost"}'
+for d in matrix.localhost xmpp.localhost fs.localhost; do api "{\"type\":\"domain\",\"name\":\"$d\"}"; done
 api '{"type":"individual","name":"alice","secrets":["secret"],"emails":["alice@mail.localhost","@mail.localhost"],"roles":["user"]}'
 for u in bob carol dave; do
   api "{\"type\":\"individual\",\"name\":\"$u\",\"secrets\":[\"secret\"],\"emails\":[\"$u@mail.localhost\"],\"roles\":[\"user\"]}"
 done
-api '{"type":"individual","name":"bridge","secrets":["secret"],"emails":["bridge@matrix.localhost","@matrix.localhost"],"roles":["user"]}'
+api '{"type":"individual","name":"bridge","secrets":["secret"],"emails":["bridge@matrix.localhost","@matrix.localhost","@xmpp.localhost","@fs.localhost"],"roles":["user"]}'
 echo "stalwart up: smtp localhost:1587, imap localhost:1143, admin http://localhost:18080"

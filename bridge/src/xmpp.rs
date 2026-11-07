@@ -1,7 +1,7 @@
-//! The XMPP side: Prosody's external component for the homeserver's domain.
+//! The XMPP side: one external component on Prosody per foreign domain.
 //! `bob@matrix.localhost` is `@bob:matrix.localhost`; stanzas for it are
-//! relayed to the homeserver, and PEP reads of it are answered from the
-//! homeserver's keys endpoints.
+//! relayed to the side owning its domain, and PEP reads of it are answered
+//! from that side's keys.
 
 use std::{
     collections::HashMap,
@@ -28,43 +28,55 @@ use xmpp_parsers::{
 };
 
 use crate::{
-    Bridge, Error,
+    Bridge, Error, domain_of,
     keys::{self, Directory, KeyPool, NODE_DIRECTORY, NODE_KEYS, NS},
+    tap::{self, Dir, Proto},
 };
 
 const NS_PUBSUB: &str = "http://jabber.org/protocol/pubsub";
 const NS_HINTS: &str = "urn:xmpp:hints";
 const IQ_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Stanzas to send, and the IQ answers awaited.
-pub struct Outbound {
-    tx: mpsc::UnboundedSender<Stanza>,
+/// The components, by the foreign domain each one is; a stanza goes out
+/// through the component its `from` belongs to.
+pub struct Xmpp {
+    components: HashMap<String, mpsc::UnboundedSender<Stanza>>,
     waiters: Mutex<HashMap<String, oneshot::Sender<Iq>>>,
     ids: AtomicU64,
 }
 
-impl Outbound {
-    pub fn new() -> (Self, mpsc::UnboundedReceiver<Stanza>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        (Self { tx, waiters: Mutex::new(HashMap::new()), ids: AtomicU64::new(1) }, rx)
+impl Xmpp {
+    pub fn new(foreign: &[String]) -> (Self, Vec<(String, mpsc::UnboundedReceiver<Stanza>)>) {
+        let mut components = HashMap::new();
+        let mut rxs = Vec::new();
+        for domain in foreign {
+            let (tx, rx) = mpsc::unbounded_channel();
+            components.insert(domain.clone(), tx);
+            rxs.push((domain.clone(), rx));
+        }
+        (Self { components, waiters: Mutex::new(HashMap::new()), ids: AtomicU64::new(1) }, rxs)
     }
 
-    fn send(&self, stanza: impl Into<Stanza>) -> Result<(), Error> {
-        self.tx.send(stanza.into()).map_err(|_| Error::Xmpp("component gone".into()))
+    /// Send through the component for `from`'s domain.
+    fn send(&self, from: &Jid, stanza: impl Into<Stanza>) -> Result<(), Error> {
+        let domain = from.domain().to_string();
+        let tx = self.components.get(&domain).ok_or_else(|| Error::Xmpp(format!("no component for {domain}")))?;
+        tx.send(stanza.into()).map_err(|_| Error::Xmpp("component gone".into()))
     }
 
-    /// Send an IQ get from the component's domain and await the answer.
+    /// Any component's domain, to ask Prosody from.
+    fn some_domain(&self) -> &str {
+        self.components.keys().next().map(String::as_str).unwrap_or_default()
+    }
+
+    /// Send an IQ get from a component's domain and await the answer.
     async fn iq_get(&self, from: &str, to: &str, payload: Element) -> Result<Iq, Error> {
         let id = format!("pb{}", self.ids.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = oneshot::channel();
         self.waiters.lock().unwrap().insert(id.clone(), tx);
-        let iq = Iq::Get {
-            from: Some(jid(from)?),
-            to: Some(jid(to)?),
-            id: id.clone(),
-            payload,
-        };
-        if let Err(e) = self.send(iq) {
+        let from = jid(from)?;
+        let iq = Iq::Get { from: Some(from.clone()), to: Some(jid(to)?), id: id.clone(), payload };
+        if let Err(e) = self.send(&from, iq) {
             self.waiters.lock().unwrap().remove(&id);
             return Err(e);
         }
@@ -83,7 +95,6 @@ impl Outbound {
     /// The JSON payloads of a PEP node's items (one, or all).
     async fn fetch_items(
         &self,
-        bridge: &Bridge,
         user: &str,
         node: &str,
         item: Option<&str>,
@@ -93,7 +104,7 @@ impl Outbound {
             items = items.append(Element::builder("item", NS_PUBSUB).a("id", item).build());
         }
         let pubsub = Element::builder("pubsub", NS_PUBSUB).append(items.build()).build();
-        let from = bridge.peer_name.to_string();
+        let from = self.some_domain().to_owned();
         let to = jid_of(user).ok_or_else(|| Error::Other(format!("not a user id: {user}")))?;
         match self.iq_get(&from, &to, pubsub).await {
             Ok(Iq::Result { payload: Some(payload), .. }) => Ok(payload
@@ -112,10 +123,10 @@ impl Outbound {
         }
     }
 
-    /// An XMPP user's merged directory, for the homeserver.
-    pub async fn directory(&self, bridge: &Bridge, user: &str) -> Result<Directory, Error> {
+    /// An XMPP user's merged directory, for the other sides.
+    pub async fn directory(&self, _bridge: &Bridge, user: &str) -> Result<Directory, Error> {
         let mut directory = Directory::default();
-        for item in self.fetch_items(bridge, user, NODE_DIRECTORY, None).await? {
+        for item in self.fetch_items(user, NODE_DIRECTORY, None).await? {
             if let Ok(other) = serde_json::from_value::<Directory>(item) {
                 directory.merge(other);
             }
@@ -123,32 +134,22 @@ impl Outbound {
         Ok(directory)
     }
 
-    /// An XMPP device's key pool, for the homeserver.
-    pub async fn key_pool(&self, bridge: &Bridge, user: &str, device: &str) -> Result<KeyPool, Error> {
+    /// An XMPP device's key pool, for the other sides.
+    pub async fn key_pool(&self, _bridge: &Bridge, user: &str, device: &str) -> Result<KeyPool, Error> {
         Ok(self
-            .fetch_items(bridge, user, NODE_KEYS, Some(device))
+            .fetch_items(user, NODE_KEYS, Some(device))
             .await?
             .pop()
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default())
     }
 
-    /// A homeserver user's to-device messages, as `<pm>` stanzas to the
-    /// XMPP users among the recipients; one stanza per device entry.
-    pub async fn deliver(
-        &self,
-        bridge: &Bridge,
-        sender: &str,
-        ev_type: &str,
-        message_id: &str,
-        messages: &Map<String, Value>,
-    ) {
+    /// Another side's to-device messages, as `<pm>` stanzas to the XMPP
+    /// users; one stanza per device entry.
+    pub fn deliver(&self, sender: &str, ev_type: &str, message_id: &str, messages: &Map<String, Value>) {
         let Some(from) = jid_of(sender) else { return };
         for (user, devices) in messages {
             let Some(to) = jid_of(user) else { continue };
-            if !user.ends_with(&format!(":{}", bridge.server_name)) {
-                continue;
-            }
             for (device, content) in devices.as_object().into_iter().flatten() {
                 let pm = Element::builder("pm", NS)
                     .a("type", ev_type)
@@ -157,11 +158,11 @@ impl Outbound {
                     .build();
                 let (Ok(from), Ok(to)) = (jid(&from), jid(&to)) else { continue };
                 let mut message = Message::new_with_type(MessageType::Chat, Some(to));
-                message.from = Some(from);
+                message.from = Some(from.clone());
                 message.id = format!("{message_id}:{device}").parse().ok();
                 message.payloads.push(pm);
                 message.payloads.push(Element::builder("store", NS_HINTS).build());
-                if let Err(e) = self.send(message) {
+                if let Err(e) = self.send(&from, message) {
                     warn!(%user, error = %e, "to-device not sent");
                 }
             }
@@ -195,6 +196,12 @@ fn user_of(jid: &Jid) -> Option<String> {
     Some(format!("@{}:{}", jid.node()?, jid.domain()))
 }
 
+fn iq_from(iq: &Iq) -> Option<Jid> {
+    match iq {
+        Iq::Get { from, .. } | Iq::Set { from, .. } | Iq::Result { from, .. } | Iq::Error { from, .. } => from.clone(),
+    }
+}
+
 fn item_payload(item: &Element) -> Option<Value> {
     serde_json::from_str(&item.get_child("pm", NS)?.text()).ok()
 }
@@ -209,11 +216,12 @@ fn error_iq(to: Option<Jid>, from: Option<Jid>, id: String, condition: DefinedCo
     }
 }
 
-/// Keep a component session up and pump stanzas both ways.
+/// Keep the component session for `domain` up and pump stanzas both ways.
 pub async fn run(
     bridge: Arc<Bridge>,
     mut rx: mpsc::UnboundedReceiver<Stanza>,
     addr: String,
+    host: String,
     domain: String,
     secret: String,
 ) {
@@ -239,7 +247,7 @@ pub async fn run(
                 _ = keepalive.tick() => {
                     let ping = Iq::Get {
                         from: Some(jid(&domain).expect("component domain")),
-                        to: Some(jid(&bridge.server_name.to_string()).expect("server name")),
+                        to: Some(jid(&host).expect("xmpp host")),
                         id: format!("ping{}", keys::now_ms()),
                         payload: Element::builder("ping", "urn:xmpp:ping").build(),
                     };
@@ -250,11 +258,13 @@ pub async fn run(
                 }
                 stanza = component.next() => {
                     let Some(stanza) = stanza else { break };
+                    tap::log(Proto::Xmpp, Dir::In, &format!("component {domain}"), &wire(&stanza));
                     let bridge = bridge.clone();
                     tokio::spawn(async move { handle(bridge, stanza).await });
                 }
                 out = rx.recv() => {
                     let Some(stanza) = out else { return };
+                    tap::log(Proto::Xmpp, Dir::Out, &format!("component {domain}"), &wire(&stanza));
                     if let Err(e) = component.send_stanza(stanza).await {
                         warn!(error = %e, "send failed");
                         break;
@@ -288,18 +298,27 @@ async fn handle_iq(bridge: Arc<Bridge>, iq: Iq) {
                 Ok(payload) => Iq::Result { from: to, to: from, id, payload: Some(payload) },
                 Err(condition) => error_iq(from, to, id, condition),
             };
-            if let Err(e) = bridge.xmpp().send(iq) {
+            let Some(ours) = iq_from(&iq) else { return };
+            if let Err(e) = bridge.xmpp().send(&ours, iq) {
                 warn!(error = %e, "iq reply not sent");
             }
         }
         Iq::Set { from, to, id, .. } => {
-            let _ = bridge.xmpp().send(error_iq(from, to, id, DefinedCondition::ServiceUnavailable));
+            let Some(ours) = to.clone() else { return };
+            let _ = bridge.xmpp().send(&ours, error_iq(from, to, id, DefinedCondition::ServiceUnavailable));
         }
         _ => {}
     }
 }
 
-/// Answer a PEP read of a homeserver user from the homeserver's keys.
+/// A stanza as sent.
+fn wire(stanza: &Stanza) -> String {
+    let mut out = Vec::new();
+    let _ = Element::from(stanza).write_to(&mut out);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Answer a PEP read of a foreign user from the side that owns them.
 async fn pep_read(bridge: &Bridge, to: Option<&Jid>, payload: Element) -> Result<Element, DefinedCondition> {
     let user = to.and_then(user_of).ok_or(DefinedCondition::ItemNotFound)?;
     let items = payload
@@ -329,7 +348,7 @@ async fn pep_read(bridge: &Bridge, to: Option<&Jid>, payload: Element) -> Result
     };
     match node.as_str() {
         NODE_DIRECTORY => {
-            let directory = bridge.directory_of(&user).await.map_err(|e| {
+            let directory = bridge.directory(&user).await.map_err(|e| {
                 warn!(%user, error = %e, "keys query failed");
                 DefinedCondition::InternalServerError
             })?;
@@ -339,10 +358,11 @@ async fn pep_read(bridge: &Bridge, to: Option<&Jid>, payload: Element) -> Result
         }
         NODE_KEYS => {
             let device = wanted.first().ok_or(DefinedCondition::ItemNotFound)?;
-            let pool = bridge.claim(&user, device).await.map_err(|e| {
+            let claimed = bridge.claim(&user, device, "signed_curve25519").await.map_err(|e| {
                 warn!(%user, %device, error = %e, "keys claim failed");
                 DefinedCondition::InternalServerError
             })?;
+            let pool = claimed.map(|(id, key)| KeyPool::of_claimed(&id, &key)).unwrap_or_default();
             let json = serde_json::to_value(&pool).map_err(|_| DefinedCondition::InternalServerError)?;
             Ok(answer(device, json))
         }
@@ -350,7 +370,7 @@ async fn pep_read(bridge: &Bridge, to: Option<&Jid>, payload: Element) -> Result
     }
 }
 
-/// An XMPP user's `<pm>` for a homeserver user: one to-device EDU.
+/// An XMPP user's `<pm>` for a foreign user: one to-device message, routed.
 async fn handle_message(bridge: Arc<Bridge>, message: Message) {
     let (Some(from), Some(to)) = (message.from.as_ref(), message.to.as_ref()) else { return };
     let Some(pm) = message.payloads.iter().find(|p| p.is("pm", NS)) else { return };
@@ -365,15 +385,12 @@ async fn handle_message(bridge: Arc<Bridge>, message: Message) {
     }
     let message_id =
         message.id.as_ref().map(|i| i.0.clone()).unwrap_or_else(|| keys::now_ms().to_string());
-    let messages = Value::Object(Map::from_iter([(recipient.clone(), Value::Object(per_device))]));
-    if let Err(e) = bridge.send_to_device(&sender, ev_type, &message_id, messages).await {
-        warn!(%sender, %recipient, error = %e, "to-device not relayed");
-    } else {
-        debug!(%sender, %recipient, ev_type, "to-device relayed");
-    }
+    let messages = Map::from_iter([(recipient.clone(), Value::Object(per_device))]);
+    bridge.deliver(&sender, ev_type, &message_id, &messages).await;
+    debug!(%sender, %recipient, ev_type, to = domain_of(&recipient), "to-device relayed");
 }
 
-impl Outbound {
+impl Xmpp {
     /// Hand an inbound IQ answer to whoever asked.
     pub fn answer(&self, iq: Iq) -> bool {
         let id = match &iq {

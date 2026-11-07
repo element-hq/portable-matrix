@@ -1,128 +1,173 @@
-//! portable-bridge: Matrix federation on one side, an XMPP component on the
-//! other, relaying boson's to-device traffic and key material between
-//! `@alice:xmpp.localhost` on Prosody and `@bob:matrix.localhost` on a
-//! homeserver. See `portable-matrix/BRIDGE.md`.
+//! portable-bridge: a hub for boson's to-device traffic and key material.
+//! Each side owns a domain: the homeserver (Matrix federation, served and
+//! called), an XMPP server (one external component per foreign domain), a
+//! mail server (a catch-all mailbox for the foreign domains) and a shared
+//! folder. Traffic for `@x:domain` goes to the side that owns `domain`, so
+//! `@alice:xmpp.localhost`, `@bob:matrix.localhost` and
+//! `@carol:mail.localhost` share a room. See `portable-matrix/BRIDGE.md`.
 
 mod email;
 mod folder;
 mod keys;
 mod matrix;
+mod tap;
 mod xmpp;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use clap::Parser;
 use ruma::{OwnedServerName, signatures::{Ed25519KeyPair, PublicKeyMap}};
+use serde_json::{Map, Value};
 use tracing::info;
 
 #[derive(Parser, Debug)]
-#[command(about = "Boson to-device traffic and keys, relayed between a homeserver and an XMPP server")]
+#[command(about = "Boson to-device traffic and keys, relayed between a homeserver, an XMPP server, a mail server and a folder")]
 struct Args {
-    /// The Matrix name of the XMPP domain: the server this bridge is.
-    #[arg(long, env = "PM_SERVER_NAME", default_value = "xmpp.localhost")]
-    server_name: String,
-    /// The homeserver's name; also the XMPP component's domain.
+    /// The homeserver's name.
     #[arg(long, env = "PM_PEER_NAME", default_value = "matrix.localhost")]
     peer_name: String,
     /// Where the homeserver's federation API is reached (its certificate is not checked).
     #[arg(long, env = "PM_PEER_URL", default_value = "https://127.0.0.1:8449")]
     peer_url: String,
-    /// Federation listener (self-signed TLS).
+    /// Federation listener (self-signed TLS), serving every non-Matrix domain.
     #[arg(long, env = "PM_LISTEN", default_value = "0.0.0.0:8448")]
     listen: SocketAddr,
+    /// The XMPP server's domain; omit with `--no-xmpp` to run without one.
+    #[arg(long, env = "PM_XMPP_DOMAIN", default_value = "xmpp.localhost")]
+    xmpp_domain: String,
+    #[arg(long, env = "PM_NO_XMPP")]
+    no_xmpp: bool,
     /// Prosody's component port.
     #[arg(long, env = "PM_XMPP_ADDR", default_value = "127.0.0.1:5347")]
     xmpp_addr: String,
-    /// Bridge to a shared folder (FS.md) instead of an XMPP server.
+    #[arg(long, env = "PM_COMPONENT_SECRET", default_value = "secret")]
+    component_secret: String,
+    /// Bridge a shared folder (FS.md) too.
     #[arg(long, env = "PM_FOLDER")]
     folder: Option<PathBuf>,
-    /// Bridge to a mail server (EMAIL.md) instead: the IMAP server,
-    /// `host:port`, whose `--mail-login` mailbox is the catch-all for the
-    /// homeserver's domain.
+    #[arg(long, env = "PM_FOLDER_DOMAIN", default_value = "fs.localhost")]
+    folder_domain: String,
+    /// Bridge a mail server (EMAIL.md) too: the IMAP server, `host:port`,
+    /// whose `--mail-login` mailbox is the catch-all for the other domains.
     #[arg(long, env = "PM_IMAP")]
     imap: Option<String>,
+    #[arg(long, env = "PM_MAIL_DOMAIN", default_value = "mail.localhost")]
+    mail_domain: String,
     #[arg(long, env = "PM_SMTP", default_value = "127.0.0.1:1587")]
     smtp: String,
     #[arg(long, env = "PM_MAIL_LOGIN", default_value = "bridge")]
     mail_login: String,
     #[arg(long, env = "PM_MAIL_PASSWORD", default_value = "secret")]
     mail_password: String,
-    #[arg(long, env = "PM_COMPONENT_SECRET", default_value = "secret")]
-    component_secret: String,
     /// Holds the signing key across runs (the homeserver caches it).
     #[arg(long, env = "PM_DATA", default_value = "data")]
     data: PathBuf,
+    /// Where the wire logs go (`matrix.log`, `xmpp.log`, `email.log`), for tailing.
+    #[arg(long, env = "PM_TAP", default_value = "traffic")]
+    tap: PathBuf,
 }
 
-/// Everything both sides share.
+/// Everything the sides share.
 pub struct Bridge {
-    pub server_name: OwnedServerName,
     pub peer_name: OwnedServerName,
     pub peer_url: String,
     pub key: Ed25519KeyPair,
     pub http: reqwest::Client,
-    pub side: Side,
+    /// The sides, each with the domain it owns; the homeserver is one of them.
+    pub sides: Vec<(String, Side)>,
     /// The peer's verify keys, fetched on the first request and on a failed one.
     pub peer_keys: tokio::sync::Mutex<PublicKeyMap>,
 }
 
-/// The other side: what the homeserver's users are bridged to.
 pub enum Side {
-    Xmpp(xmpp::Outbound),
+    Matrix,
+    Xmpp(xmpp::Xmpp),
     Folder(folder::Folder),
     Email(email::Email),
 }
 
-impl Bridge {
-    /// The XMPP side (only called from the XMPP component's own tasks).
-    pub fn xmpp(&self) -> &xmpp::Outbound {
-        match &self.side {
-            Side::Xmpp(x) => x,
-            Side::Folder(_) | Side::Email(_) => unreachable!("xmpp task without an xmpp side"),
-        }
-    }
+/// `example.org` of `@alice:example.org`.
+pub fn domain_of(user: &str) -> &str {
+    user.split_once(':').map(|(_, d)| d).unwrap_or_default()
 }
 
-impl Side {
-    pub async fn directory(&self, bridge: &Bridge, user: &str) -> Result<keys::Directory, Error> {
-        match self {
-            Side::Xmpp(x) => x.directory(bridge, user).await,
+impl Bridge {
+    /// The domains the bridge speaks for towards the homeserver.
+    pub fn our_domains(&self) -> impl Iterator<Item = &str> {
+        self.sides.iter().filter(|(_, s)| !matches!(s, Side::Matrix)).map(|(d, _)| d.as_str())
+    }
+
+    /// The domains foreign to `side`'s own.
+    pub fn domains_except<'a>(&'a self, own: &'a str) -> impl Iterator<Item = &'a str> {
+        self.sides.iter().map(|(d, _)| d.as_str()).filter(move |d| *d != own)
+    }
+
+    pub fn xmpp(&self) -> &xmpp::Xmpp {
+        self.sides
+            .iter()
+            .find_map(|(_, s)| if let Side::Xmpp(x) = s { Some(x) } else { None })
+            .expect("xmpp task without an xmpp side")
+    }
+
+    fn side(&self, user: &str) -> Result<&Side, Error> {
+        let domain = domain_of(user);
+        self.sides
+            .iter()
+            .find(|(d, _)| d == domain)
+            .map(|(_, s)| s)
+            .ok_or_else(|| Error::Other(format!("no side for {user}")))
+    }
+
+    /// A user's directory, from whichever side owns them.
+    pub async fn directory(&self, user: &str) -> Result<keys::Directory, Error> {
+        match self.side(user)? {
+            Side::Matrix => self.directory_of(user).await,
+            Side::Xmpp(x) => x.directory(self, user).await,
             Side::Folder(f) => Ok(f.directory(user)),
-            Side::Email(e) => e.directory(bridge, user).await,
+            Side::Email(e) => e.directory(self, user).await,
         }
     }
 
     /// One key of `algorithm` for a user's device, as `/keys/claim` answers.
     pub async fn claim(
         &self,
-        bridge: &Bridge,
         user: &str,
         device: &str,
         algorithm: &str,
-    ) -> Result<Option<(String, serde_json::Value)>, Error> {
-        match self {
+    ) -> Result<Option<(String, Value)>, Error> {
+        match self.side(user)? {
+            Side::Matrix => self.claim_of(user, device).await,
             Side::Xmpp(x) => Ok(x
-                .key_pool(bridge, user, device)
+                .key_pool(self, user, device)
                 .await?
                 .claim(algorithm)
                 .map(|(id, key)| (id.clone(), key.clone()))),
             Side::Folder(f) => Ok(f.claim(user, device, algorithm)),
-            Side::Email(e) => e.claim(bridge, user, device, algorithm).await,
+            Side::Email(e) => e.claim(self, user, device, algorithm).await,
         }
     }
 
-    pub async fn deliver(
-        &self,
-        bridge: &Bridge,
-        sender: &str,
-        ev_type: &str,
-        message_id: &str,
-        messages: &serde_json::Map<String, serde_json::Value>,
-    ) {
-        match self {
-            Side::Xmpp(x) => x.deliver(bridge, sender, ev_type, message_id, messages).await,
-            Side::Folder(f) => f.deliver(bridge, sender, ev_type, messages),
-            Side::Email(e) => e.deliver(bridge, sender, ev_type, messages).await,
+    /// Hand each recipient's messages to the side that owns them.
+    pub async fn deliver(&self, sender: &str, ev_type: &str, message_id: &str, messages: &Map<String, Value>) {
+        for (domain, side) in &self.sides {
+            let mine: Map<String, Value> = messages
+                .iter()
+                .filter(|(user, _)| domain_of(user) == domain)
+                .map(|(u, v)| (u.clone(), v.clone()))
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            match side {
+                Side::Matrix => {
+                    if let Err(e) = self.send_to_device(sender, ev_type, message_id, Value::Object(mine)).await {
+                        tracing::warn!(%sender, error = %e, "to-device not relayed to the homeserver");
+                    }
+                }
+                Side::Xmpp(x) => x.deliver(sender, ev_type, message_id, &mine),
+                Side::Folder(f) => f.deliver(sender, ev_type, &mine),
+                Side::Email(e) => e.deliver(self, sender, ev_type, &mine).await,
+            }
         }
     }
 }
@@ -164,20 +209,28 @@ async fn main() {
         .init();
     let args = Args::parse();
     rustls::crypto::ring::default_provider().install_default().ok();
+    tap::init(&args.tap);
 
-    let (outbound, rx) = xmpp::Outbound::new();
-    let side = match (&args.folder, &args.imap) {
-        (Some(root), _) => Side::Folder(folder::Folder::new(root.clone(), &args.data)),
-        (None, Some(imap)) => Side::Email(email::Email::new(
-            imap.clone(),
-            &args.smtp,
-            args.mail_login.clone(),
-            args.mail_password.clone(),
-        )),
-        (None, None) => Side::Xmpp(outbound),
-    };
+    let mut sides = vec![(args.peer_name.clone(), Side::Matrix)];
+    let mut components = Vec::new();
+    if !args.no_xmpp {
+        // One component per foreign domain: Prosody routes
+        // `carol@mail.localhost` to the `mail.localhost` component.
+        let mut foreign = vec![args.peer_name.clone()];
+        foreign.extend(args.folder.is_some().then(|| args.folder_domain.clone()));
+        foreign.extend(args.imap.is_some().then(|| args.mail_domain.clone()));
+        let (xmpp, rxs) = xmpp::Xmpp::new(&foreign);
+        components = rxs;
+        sides.push((args.xmpp_domain.clone(), Side::Xmpp(xmpp)));
+    }
+    if let Some(root) = &args.folder {
+        sides.push((args.folder_domain.clone(), Side::Folder(folder::Folder::new(root.clone(), &args.data))));
+    }
+    if let Some(imap) = &args.imap {
+        let email = email::Email::new(imap.clone(), &args.smtp, args.mail_login.clone(), args.mail_password.clone());
+        sides.push((args.mail_domain.clone(), Side::Email(email)));
+    }
     let bridge = Arc::new(Bridge {
-        server_name: args.server_name.parse().expect("server name"),
         peer_name: args.peer_name.parse().expect("peer name"),
         peer_url: args.peer_url.trim_end_matches('/').to_owned(),
         key: signing_key(&args.data.join("signing.der")),
@@ -185,26 +238,33 @@ async fn main() {
             .danger_accept_invalid_certs(true)
             .build()
             .expect("http client"),
-        side,
+        sides,
         peer_keys: Default::default(),
     });
-    info!(server = %bridge.server_name, peer = %bridge.peer_name, "portable-bridge");
+    let domains: Vec<&str> = bridge.sides.iter().map(|(d, _)| d.as_str()).collect();
+    info!(peer = %bridge.peer_name, sides = ?domains, "portable-bridge");
 
-    match bridge.side {
-        Side::Folder(_) => {
-            tokio::spawn(folder::run(bridge.clone()));
-        }
-        Side::Email(_) => {
-            tokio::spawn(email::run(bridge.clone()));
-        }
-        Side::Xmpp(_) => {
-            tokio::spawn(xmpp::run(
-                bridge.clone(),
-                rx,
-                args.xmpp_addr,
-                args.peer_name.clone(),
-                args.component_secret,
-            ));
+    for (domain, side) in &bridge.sides {
+        match side {
+            Side::Matrix => {}
+            Side::Folder(_) => {
+                tokio::spawn(folder::run(bridge.clone(), domain.clone()));
+            }
+            Side::Email(_) => {
+                tokio::spawn(email::run(bridge.clone(), domain.clone()));
+            }
+            Side::Xmpp(_) => {
+                for (foreign, rx) in std::mem::take(&mut components) {
+                    tokio::spawn(xmpp::run(
+                        bridge.clone(),
+                        rx,
+                        args.xmpp_addr.clone(),
+                        domain.clone(),
+                        foreign,
+                        args.component_secret.clone(),
+                    ));
+                }
+            }
         }
     }
     matrix::serve(bridge, args.listen).await;
