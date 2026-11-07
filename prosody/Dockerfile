@@ -4,6 +4,6 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends prosody
 COPY prosody.cfg.lua /etc/prosody/prosody.cfg.lua
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && mkdir -p /var/lib/prosody /var/run/prosody && chown -R prosody:prosody /var/lib/prosody /var/run/prosody /etc/prosody
-EXPOSE 5222 5280
+EXPOSE 5222 5280 5347
 USER prosody
 ENTRYPOINT ["/entrypoint.sh"]

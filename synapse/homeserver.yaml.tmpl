@@ -1,0 +1,69 @@
+# Dev Synapse for portable-matrix mixed rooms. See up.sh.
+server_name: "matrix.localhost"
+pid_file: /data/homeserver.pid
+report_stats: false
+listeners:
+  - port: 8448
+    type: http
+    tls: true
+    bind_addresses: ['0.0.0.0']
+    resources:
+      - names: [client, federation]
+  - port: 8008
+    type: http
+    tls: false
+    bind_addresses: ['0.0.0.0']
+    x_forwarded: true
+    resources:
+      - names: [client, federation]
+        compress: false
+tls_certificate_path: /data/tls.crt
+tls_private_key_path: /data/tls.key
+database:
+  name: sqlite3
+  args:
+    database: /data/homeserver.db
+log_config: /data/log.yaml
+media_store_path: /data/media_store
+signing_key_path: /data/signing.key
+macaroon_secret_key: "@@MACAROON@@"
+form_secret: "@@FORM@@"
+registration_shared_secret: "secret"
+# The bridge is xmpp.localhost:8448 on the host with a self-signed cert.
+federation_verify_certificates: false
+use_insecure_ssl_client_just_for_testing_do_not_use: true
+trusted_key_servers: []
+suppress_key_server_warning: true
+ip_range_whitelist:
+  - '127.0.0.0/8'
+  - '10.0.0.0/8'
+  - '172.16.0.0/12'
+  - '192.168.0.0/16'
+federation:
+  destination_min_retry_interval: 1s
+  destination_max_retry_interval: 3s
+  destination_retry_multiplier: 1.5
+enable_registration: true
+enable_registration_without_verification: true
+enable_authenticated_media: false
+presence:
+  enabled: false
+experimental_features:
+  fermion_arbiter_enabled: true
+rc_message: { per_second: 1000, burst_count: 1000 }
+rc_registration: { per_second: 1000, burst_count: 1000 }
+rc_login:
+  address: { per_second: 1000, burst_count: 1000 }
+  account: { per_second: 1000, burst_count: 1000 }
+  failed_attempts: { per_second: 1000, burst_count: 1000 }
+rc_key_requests: { per_second: 1000, burst_count: 1000 }
+rc_invites:
+  per_room: { per_second: 1000, burst_count: 1000 }
+  per_user: { per_second: 1000, burst_count: 1000 }
+  per_issuer: { per_second: 1000, burst_count: 1000 }
+rc_federation:
+  window_size: 1000
+  sleep_limit: 1000
+  sleep_delay: 10
+  reject_limit: 1000
+  concurrent: 10
