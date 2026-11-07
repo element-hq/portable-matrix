@@ -180,7 +180,7 @@ async fn send(
             continue;
         };
         let message_id = content["message_id"].as_str().unwrap_or(&txn);
-        bridge.xmpp.deliver(&bridge, sender, ev_type, message_id, messages).await;
+        bridge.side.deliver(&bridge, sender, ev_type, message_id, messages).await;
     }
     Ok(Json(json!({ "pdus": {} })))
 }
@@ -196,7 +196,7 @@ async fn keys_query(
     let mut master = Map::new();
     let mut self_signing = Map::new();
     for user in body["device_keys"].as_object().map(|m| m.keys()).into_iter().flatten() {
-        let directory = bridge.xmpp.directory(&bridge, user).await?;
+        let directory = bridge.side.directory(&bridge, user).await?;
         device_keys.insert(user.clone(), Value::Object(directory.device_keys.into_iter().collect()));
         if let Some(k) = directory.master_key {
             master.insert(user.clone(), k);
@@ -223,8 +223,8 @@ async fn keys_claim(
     for (user, devices) in body["one_time_keys"].as_object().into_iter().flatten() {
         let mut per_device = Map::new();
         for (device, algorithm) in devices.as_object().into_iter().flatten() {
-            let pool = bridge.xmpp.key_pool(&bridge, user, device).await?;
-            if let Some((id, key)) = pool.claim(algorithm.as_str().unwrap_or("signed_curve25519")) {
+            let algorithm = algorithm.as_str().unwrap_or("signed_curve25519");
+            if let Some((id, key)) = bridge.side.claim(&bridge, user, device, algorithm).await? {
                 per_device.insert(device.clone(), json!({ id: key }));
             }
         }
@@ -240,7 +240,7 @@ async fn devices(
     headers: HeaderMap,
 ) -> Result<Json<Value>, Fail> {
     authenticate(&bridge, &headers, &Method::GET, &uri, None).await?;
-    let directory = bridge.xmpp.directory(&bridge, &user).await?;
+    let directory = bridge.side.directory(&bridge, &user).await?;
     Ok(Json(keys::devices_response(&user, &directory)))
 }
 

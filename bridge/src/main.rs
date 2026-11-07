@@ -3,6 +3,7 @@
 //! `@alice:xmpp.localhost` on Prosody and `@bob:matrix.localhost` on a
 //! homeserver. See `portable-matrix/BRIDGE.md`.
 
+mod folder;
 mod keys;
 mod matrix;
 mod xmpp;
@@ -31,6 +32,9 @@ struct Args {
     /// Prosody's component port.
     #[arg(long, env = "PM_XMPP_ADDR", default_value = "127.0.0.1:5347")]
     xmpp_addr: String,
+    /// Bridge to a shared folder (FS.md) instead of an XMPP server.
+    #[arg(long, env = "PM_FOLDER")]
+    folder: Option<PathBuf>,
     #[arg(long, env = "PM_COMPONENT_SECRET", default_value = "secret")]
     component_secret: String,
     /// Holds the signing key across runs (the homeserver caches it).
@@ -45,9 +49,66 @@ pub struct Bridge {
     pub peer_url: String,
     pub key: Ed25519KeyPair,
     pub http: reqwest::Client,
-    pub xmpp: xmpp::Outbound,
+    pub side: Side,
     /// The peer's verify keys, fetched on the first request and on a failed one.
     pub peer_keys: tokio::sync::Mutex<PublicKeyMap>,
+}
+
+/// The other side: what the homeserver's users are bridged to.
+pub enum Side {
+    Xmpp(xmpp::Outbound),
+    Folder(folder::Folder),
+}
+
+impl Bridge {
+    /// The XMPP side (only called from the XMPP component's own tasks).
+    pub fn xmpp(&self) -> &xmpp::Outbound {
+        match &self.side {
+            Side::Xmpp(x) => x,
+            Side::Folder(_) => unreachable!("xmpp task without an xmpp side"),
+        }
+    }
+}
+
+impl Side {
+    pub async fn directory(&self, bridge: &Bridge, user: &str) -> Result<keys::Directory, Error> {
+        match self {
+            Side::Xmpp(x) => x.directory(bridge, user).await,
+            Side::Folder(f) => Ok(f.directory(user)),
+        }
+    }
+
+    /// One key of `algorithm` for a user's device, as `/keys/claim` answers.
+    pub async fn claim(
+        &self,
+        bridge: &Bridge,
+        user: &str,
+        device: &str,
+        algorithm: &str,
+    ) -> Result<Option<(String, serde_json::Value)>, Error> {
+        match self {
+            Side::Xmpp(x) => Ok(x
+                .key_pool(bridge, user, device)
+                .await?
+                .claim(algorithm)
+                .map(|(id, key)| (id.clone(), key.clone()))),
+            Side::Folder(f) => Ok(f.claim(user, device, algorithm)),
+        }
+    }
+
+    pub async fn deliver(
+        &self,
+        bridge: &Bridge,
+        sender: &str,
+        ev_type: &str,
+        message_id: &str,
+        messages: &serde_json::Map<String, serde_json::Value>,
+    ) {
+        match self {
+            Side::Xmpp(x) => x.deliver(bridge, sender, ev_type, message_id, messages).await,
+            Side::Folder(f) => f.deliver(bridge, sender, ev_type, messages),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,6 +150,10 @@ async fn main() {
     rustls::crypto::ring::default_provider().install_default().ok();
 
     let (outbound, rx) = xmpp::Outbound::new();
+    let side = match &args.folder {
+        Some(root) => Side::Folder(folder::Folder::new(root.clone(), &args.data)),
+        None => Side::Xmpp(outbound),
+    };
     let bridge = Arc::new(Bridge {
         server_name: args.server_name.parse().expect("server name"),
         peer_name: args.peer_name.parse().expect("peer name"),
@@ -98,17 +163,24 @@ async fn main() {
             .danger_accept_invalid_certs(true)
             .build()
             .expect("http client"),
-        xmpp: outbound,
+        side,
         peer_keys: Default::default(),
     });
     info!(server = %bridge.server_name, peer = %bridge.peer_name, "portable-bridge");
 
-    tokio::spawn(xmpp::run(
-        bridge.clone(),
-        rx,
-        args.xmpp_addr,
-        args.peer_name.clone(),
-        args.component_secret,
-    ));
+    match bridge.side {
+        Side::Folder(_) => {
+            tokio::spawn(folder::run(bridge.clone()));
+        }
+        Side::Xmpp(_) => {
+            tokio::spawn(xmpp::run(
+                bridge.clone(),
+                rx,
+                args.xmpp_addr,
+                args.peer_name.clone(),
+                args.component_secret,
+            ));
+        }
+    }
     matrix::serve(bridge, args.listen).await;
 }

@@ -270,7 +270,7 @@ pub async fn run(
 async fn handle(bridge: Arc<Bridge>, stanza: Stanza) {
     match stanza {
         Stanza::Iq(iq @ (Iq::Result { .. } | Iq::Error { .. })) => {
-            if !bridge.xmpp.answer(iq) {
+            if !bridge.xmpp().answer(iq) {
                 debug!("unmatched iq answer");
             }
         }
@@ -288,12 +288,12 @@ async fn handle_iq(bridge: Arc<Bridge>, iq: Iq) {
                 Ok(payload) => Iq::Result { from: to, to: from, id, payload: Some(payload) },
                 Err(condition) => error_iq(from, to, id, condition),
             };
-            if let Err(e) = bridge.xmpp.send(iq) {
+            if let Err(e) = bridge.xmpp().send(iq) {
                 warn!(error = %e, "iq reply not sent");
             }
         }
         Iq::Set { from, to, id, .. } => {
-            let _ = bridge.xmpp.send(error_iq(from, to, id, DefinedCondition::ServiceUnavailable));
+            let _ = bridge.xmpp().send(error_iq(from, to, id, DefinedCondition::ServiceUnavailable));
         }
         _ => {}
     }
