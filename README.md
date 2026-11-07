@@ -8,7 +8,9 @@ Boson rooms (end-to-end encrypted Matrix rooms that no server holds, `../matrix-
 - `prosody/`: a dev Prosody 0.12 in Docker (`./up.sh`), websocket on `ws://localhost:5280/xmpp-websocket`, host `xmpp.localhost`, users `alice`, `bob`, `carol`, `dave` with password `secret`.
 - SDK: branch `matthew/portable-matrix/1-xmpp` of matrix-rust-sdk-private (worktree `../sdk-portable`), feature `experimental-xmpp`: `crates/matrix-sdk/src/photon/portable/`. DMLS only, no arbiter; identity stays mxid-shaped (`alice@host` is `@alice:host`), Olm and cross-signing unchanged, keys and KeyPackages published to PEP, to-device as XMPP messages kept by MAM. Member keys, locators and HPKE from `DESIGN.md` §3 and §6 are a later step.
 - Aurora: branch `matthew/portable-matrix-1` of aurora-priv (worktree `../aurora-portable`), wasm SDK worktree `rust_modules/matrix-rust-sdk` on `matthew/portable-matrix-wasm`. Type a websocket URL as the server and a bare JID as the username to log in over XMPP.
-- Tests: `crates/matrix-sdk/tests/integration/xmpp.rs` (two real clients against Prosody), and `photon/xmpp.spec.ts` in aurora-testing (worktree `../aurora-testing-portable`, branch `matthew/portable-matrix-1`).
+- Tests: `crates/matrix-sdk/tests/integration/xmpp.rs` (real clients against Prosody, and one mixed room through the bridge), and `photon/xmpp.spec.ts`, `photon/mixed.spec.ts` in aurora-testing (worktree `../aurora-testing-portable`, branch `matthew/portable-matrix-1`).
+- Member keys (MSC4430, cut down): `MEMBER-KEYS.md`; SDK branch `matthew/portable-matrix/2-member-keys`.
+- The bridge: `BRIDGE.md`, code in `bridge/` (Rust; federation server and client for `xmpp.localhost`, Prosody component for `matrix.localhost`); dev Synapse in `synapse/`.
 
 ## Run
 
@@ -24,6 +26,13 @@ PORTABLE_XMPP_WS=ws://localhost:5280/xmpp-websocket \
 # Aurora (bindings built by ./build-wasm-bindings-photon.sh)
 cd ../aurora-portable && yarn dev
 
+# Mixed rooms: the boson Synapse as matrix.localhost, then the bridge
+./synapse/up.sh                       # http://localhost:8028, registration secret "secret"
+(cd bridge && cargo run)              # federation on :8448, component on prosody:5347
+PORTABLE_XMPP_WS=ws://localhost:5280/xmpp-websocket PORTABLE_MATRIX_HS=http://localhost:8028 \
+  cargo test -p matrix-sdk --features experimental-xmpp,testing,sqlite --test integration xmpp::
+cd ../aurora-testing-portable && npx playwright test -c photon photon/mixed.spec.ts
+
 # Browser test: two aurora clients on Prosody
 cd ../aurora-testing-portable && npx playwright test -c photon photon/xmpp.spec.ts
 ```
@@ -32,4 +41,6 @@ cd ../aurora-testing-portable && npx playwright test -c photon photon/xmpp.spec.
 
 Both tests pass: the Rust pair (chat, and an offline invitee catching up from MAM) and the browser pair (two aurora instances on Prosody: create, invite, join, chat both ways).
 
-Known limits of this first cut: key claims take fallback keys only (nothing can consume a one-time key from another's PEP node); stale PEP items from old devices are never retracted, so a fresh device of a known user creates a new cross-signing identity rather than recovering one (there is no secret storage); rooms are XMPP-only (no mixed Matrix/XMPP rooms yet); identity is still mxid-shaped (member keys, locators and HPKE are deferred).
+Later the same day: member keys landed (`MEMBER-KEYS.md`), and the bridge put a Synapse user and a Prosody user in one room (`BRIDGE.md`), in the Rust test first.
+
+Known limits: key claims from XMPP take fallback keys only (nothing can consume a one-time key from another's PEP node; claims through the bridge do get fresh one-time keys from Synapse); stale PEP items from old devices are never retracted, so a fresh device of a known user creates a new cross-signing identity rather than recovering one (there is no secret storage); the member key is the master key, so no per-room pseudonymity yet; the bridge trusts the X-Matrix origin without verifying the signature and relays for one homeserver.

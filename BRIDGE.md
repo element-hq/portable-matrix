@@ -39,6 +39,10 @@ A boson room created on the Matrix side normally names an arbiter on the creator
 
 `portable-matrix/prosody` gains the component listener; `portable-matrix/synapse` runs the boson Synapse image as `matrix.localhost` (client API on host port 8028, federation on 8449, sqlite, shared registration secret) with `xmpp.localhost` pointed at the host, where the bridge runs with `cargo run`. The browser spec `photon/mixed.spec.ts` logs alice in over XMPP and bob on Synapse and has them chat.
 
-## 6. Not in v1
+## 6. Status
+
+2026-11-07: the Rust test `test_a_matrix_user_and_an_xmpp_user_share_a_room_over_the_bridge` passes against the dev rig: bob on Synapse invites alice on Prosody, alice joins from the Welcome, both read each other. The bridge is `cargo run` in `bridge/`; `neutrino-event` could not be a path dependency (it pins a sha2 release candidate that xmpp-parsers cannot share), so request signing uses ruma's `signatures` feature instead.
+
+## 7. Not in v1
 
 Inbound signature verification; device-list update EDUs; retransmission of failed transactions (Synapse retries its side; the bridge logs and drops on the XMPP → Matrix path); any room traffic other than boson's.
