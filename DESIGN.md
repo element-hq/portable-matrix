@@ -168,7 +168,7 @@ XMPP is the natural first target: it is unencrypted store-and-forward with a pub
 
 Locator: bare JID. The device directory (§4) is a PEP item (XEP-0163 personal eventing over XEP-0060 pubsub):
 
-- node `urn:xmpp:portable-matrix:0:directory`, single item id `current`, payload `<directory xmlns="urn:xmpp:portable-matrix:0"><![CDATA[…json…]]></directory>` (or the JSON as a text node; PEP carries any XML);
+- node `urn:xmpp:portable-matrix:0:directory`, one item per device (item id = device id) carrying the device keys and cross-signing keys that device knows, readers merging the items as a homeserver merges uploads (device signatures additively, cross-signing keys from the newest item); payload `<directory xmlns="urn:xmpp:portable-matrix:0"><![CDATA[…json…]]></directory>` (or the JSON as a text node; PEP carries any XML);
 - published with `pubsub#access_model` = `open` and `pubsub#persist_items` = true, as OMEMO 2 (XEP-0384) does for `urn:xmpp:omemo:2:devices`, so a non-contact (an inviter) can read it;
 - fetched by a pubsub `items` IQ to the bare JID; change-notified to anyone advertising `urn:xmpp:portable-matrix:0:directory+notify` in their entity capabilities (XEP-0115), which is how OMEMO learns of new devices. For members who are not presence-subscribed to each other (most, in a group), the notification does not arrive and the client re-fetches on a timer and before any commit, as it asks the arbiter for `latest` today.
 
@@ -188,7 +188,7 @@ A `<message type="chat">` to each member's bare JID per envelope:
 </message>
 ```
 
-- `<store/>` (XEP-0334) asks the server to archive and offline-store it; message carbons (XEP-0280) and MAM (XEP-0313) deliver it to every online device and let an offline one catch up. Stream management (XEP-0198) covers the live connection. Push (XEP-0357) works unchanged since it is a message to the bare JID.
+- `<store/>` (XEP-0334) asks the server to archive it; message carbons (XEP-0280) deliver it to every online device. Catch-up is a MAM (XEP-0313) query from the last archive id each device processed, not XMPP's offline store: mod_offline queues per bare JID and hands the queue to whichever resource logs in first, so with two devices the second one's invites and Welcomes would be consumed by the first. MAM gives each device its own cursor, which is the per-device queue Matrix to-device provides. Stream management (XEP-0198) covers the live connection. Push (XEP-0357) works unchanged since it is a message to the bare JID.
 - Pairwise envelopes (`to` a device) go the same way; the other devices drop them. A `<body>`-less message with an unknown payload is invisible to legacy clients.
 - Stanza size is server-configured and often tens of KB; a Welcome with history, or an invite bundle, goes through HTTP File Upload (XEP-0363) with the URL and a content hash in the envelope, which is boson's media offload. The sealed payload is already ciphertext, so the upload service learns a size.
 - A sender fans out N stanzas for N members; its server does the per-device work. A MUC (XEP-0045) as fan-out hub is an option (one stanza in, the service copies to occupants) at the cost of a server-side occupant list, which is the metadata boson got rid of; offered as an optimisation, not the default.
