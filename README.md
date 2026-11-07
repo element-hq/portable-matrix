@@ -27,3 +27,9 @@ cd ../aurora-portable && yarn dev
 # Browser test: two aurora clients on Prosody
 cd ../aurora-testing-portable && npx playwright test -c photon photon/xmpp.spec.ts
 ```
+
+## Status (2026-11-07)
+
+Both tests pass: the Rust pair (chat, and an offline invitee catching up from MAM) and the browser pair (two aurora instances on Prosody: create, invite, join, chat both ways).
+
+Known limits of this first cut: key claims take fallback keys only (nothing can consume a one-time key from another's PEP node); stale PEP items from old devices are never retracted, so a fresh device of a known user creates a new cross-signing identity rather than recovering one (there is no secret storage); rooms are XMPP-only (no mixed Matrix/XMPP rooms yet); identity is still mxid-shaped (member keys, locators and HPKE are deferred).
