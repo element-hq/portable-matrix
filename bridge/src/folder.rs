@@ -21,7 +21,9 @@ use crate::{
     keys::{Directory, KeyPool},
 };
 
-const POLL: Duration = Duration::from_secs(1);
+/// The fallback poll; a watcher on the folder does the waking.
+const POLL: Duration = Duration::from_secs(10);
+const SETTLE: Duration = Duration::from_millis(50);
 /// How often a homeserver user's directory is re-read from the homeserver.
 const REFRESH: Duration = Duration::from_secs(15);
 /// One-time key files kept ready per homeserver device.
@@ -286,12 +288,27 @@ impl Folder {
 pub async fn run(bridge: Arc<Bridge>) {
     let crate::Side::Folder(folder) = &bridge.side else { return };
     let _ = fs::create_dir_all(folder.root.join("users"));
-    info!(root = %folder.root.display(), "folder side polling");
+    let (wake, mut woken) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let _watcher = {
+        use notify::{RecursiveMode, Watcher};
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if event.is_ok() {
+                let _ = wake.send(());
+            }
+        })
+        .expect("a filesystem watcher");
+        watcher.watch(&folder.root, RecursiveMode::Recursive).expect("watch the folder");
+        watcher
+    };
+    info!(root = %folder.root.display(), "folder side watching");
     loop {
         for user in folder.peer_users(&bridge) {
             folder.publish(&bridge, &user).await;
             folder.forward(&bridge, &user).await;
         }
-        tokio::time::sleep(POLL).await;
+        // A change, or the fallback poll; then let the burst settle.
+        let _ = tokio::time::timeout(POLL, woken.recv()).await;
+        tokio::time::sleep(SETTLE).await;
+        while woken.try_recv().is_ok() {}
     }
 }

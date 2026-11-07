@@ -25,7 +25,7 @@ Nothing authenticates a writer. As over XMPP, Olm and the DAG's signatures bind 
 
 ## 2. Blocking
 
-A reader wakes every second (`POLL` in `photon/portable/fs.rs`) and lists its inbox. A key read of a folder that is still empty waits up to five seconds for files to appear (`WAIT`), because a bridge fills a homeserver user's folder in on its next poll and a synced folder may be a moment behind. That wait is the whole answer to "how does a client block on a folder": it does not, it looks again.
+A reader watches the root recursively with the `notify` crate (FSEvents on macOS, inotify on Linux) and scans its inbox and the directories on every change, after a 50ms settle so a burst of files is one scan. A ten second poll (`POLL` in `photon/portable/fs.rs`) remains as the safety net, since a folder synced from elsewhere can change under a watcher that misses it; on wasm, where there is no watcher, the poll runs every second. The bridge's folder side watches the same way. A key read of a folder that is still empty waits up to five seconds for files to appear (`WAIT`), because a bridge fills a homeserver user's folder in on its next wake and a synced folder may be a moment behind. That is the whole answer to "how does a client block on a folder": the kernel tells it when something changed, and it looks again anyway now and then.
 
 ## 3. Clients
 
@@ -64,4 +64,4 @@ Tests:
 
 2026-11-07: all of the above passes. Found on the way: a folder user reading a homeserver user's keys before the bridge's next tick saw an empty folder and dropped the invite as "sender device not trusted", hence the five second wait; and the bridge's first sight of a user with an empty inbox left no cursor, so the first letter was taken for history.
 
-Not done: cleaning up inboxes and stale device folders; a folder watcher instead of the one second poll (the `notify` crate, when polling shows); anything for synced-folder replicas racing on one-time keys.
+Later the same day: the one second poll gave way to a `notify` watcher on both sides (the folder tests went from 4.3s to 2.4s). Not done: cleaning up inboxes and stale device folders; anything for synced-folder replicas racing on one-time keys; a wasm compile check of the SDK branch (needs the aurora wasm build's getrandom setup, so it happens on the merge into the wasm worktree).
