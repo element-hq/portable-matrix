@@ -44,3 +44,7 @@ Both tests pass: the Rust pair (chat, and an offline invitee catching up from MA
 Later the same day: member keys landed (`MEMBER-KEYS.md`), and the bridge put a Synapse user and a Prosody user in one room (`BRIDGE.md`), in the Rust test first.
 
 Known limits: key claims from XMPP take fallback keys only (nothing can consume a one-time key from another's PEP node; claims through the bridge do get fresh one-time keys from Synapse); stale PEP items from old devices are never retracted, so a fresh device of a known user creates a new cross-signing identity rather than recovering one (there is no secret storage); the member key is the master key, so no per-room pseudonymity yet; the bridge trusts the X-Matrix origin without verifying the signature and relays for one homeserver.
+
+## Boson over a shared folder
+
+Step 4 (2026-11-07): the SDK carries boson through a plain directory (`FS.md`), multiverse (the rust-sdk TUI) is the folder client, and `portable-bridge --folder` bridges it to Synapse. Branch `matthew/portable-matrix/3-fs` of the SDK. `FS.md` §5 has the run steps; `photon/folder.spec.ts` in aurora-testing is the browser-plus-TUI demo.
