@@ -219,7 +219,7 @@ pub async fn run(
 ) {
     loop {
         let mut component =
-            match Component::new_plaintext(&domain, &secret, DnsConfig::addr(&addr), Timeouts::tight())
+            match Component::new_plaintext(&domain, &secret, DnsConfig::addr(&addr), Timeouts::default())
                 .await
             {
                 Ok(c) => c,
@@ -230,8 +230,24 @@ pub async fn run(
                 }
             };
         info!(%domain, "component connected");
+        // Prosody sends nothing to an idle component; a ping keeps the
+        // stream inside its read timeout.
+        let mut keepalive = tokio::time::interval(Duration::from_secs(60));
+        keepalive.tick().await;
         loop {
             tokio::select! {
+                _ = keepalive.tick() => {
+                    let ping = Iq::Get {
+                        from: Some(jid(&domain).expect("component domain")),
+                        to: Some(jid(&bridge.server_name.to_string()).expect("server name")),
+                        id: format!("ping{}", keys::now_ms()),
+                        payload: Element::builder("ping", "urn:xmpp:ping").build(),
+                    };
+                    if let Err(e) = component.send_stanza(ping.into()).await {
+                        warn!(error = %e, "keepalive failed");
+                        break;
+                    }
+                }
                 stanza = component.next() => {
                     let Some(stanza) = stanza else { break };
                     let bridge = bridge.clone();

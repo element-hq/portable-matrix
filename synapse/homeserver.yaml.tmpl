@@ -39,6 +39,8 @@ ip_range_whitelist:
   - '10.0.0.0/8'
   - '172.16.0.0/12'
   - '192.168.0.0/16'
+  # Docker Desktop's host-gateway also answers with a ULA v6 address.
+  - 'fc00::/7'
 federation:
   destination_min_retry_interval: 1s
   destination_max_retry_interval: 3s
