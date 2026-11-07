@@ -25,3 +25,6 @@ tokio-xmpp = { version = "6", default-features = false, features = ["component",
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 xmpp-parsers = { version = "0.23", features = ["component"] }
+async-imap = { version = "0.10", default-features = false, features = ["runtime-tokio"] }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1", "builder", "pool"] }
+mail-parser = "0.11"

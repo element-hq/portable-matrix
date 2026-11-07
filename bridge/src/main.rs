@@ -3,6 +3,7 @@
 //! `@alice:xmpp.localhost` on Prosody and `@bob:matrix.localhost` on a
 //! homeserver. See `portable-matrix/BRIDGE.md`.
 
+mod email;
 mod folder;
 mod keys;
 mod matrix;
@@ -35,6 +36,17 @@ struct Args {
     /// Bridge to a shared folder (FS.md) instead of an XMPP server.
     #[arg(long, env = "PM_FOLDER")]
     folder: Option<PathBuf>,
+    /// Bridge to a mail server (EMAIL.md) instead: the IMAP server,
+    /// `host:port`, whose `--mail-login` mailbox is the catch-all for the
+    /// homeserver's domain.
+    #[arg(long, env = "PM_IMAP")]
+    imap: Option<String>,
+    #[arg(long, env = "PM_SMTP", default_value = "127.0.0.1:1587")]
+    smtp: String,
+    #[arg(long, env = "PM_MAIL_LOGIN", default_value = "bridge")]
+    mail_login: String,
+    #[arg(long, env = "PM_MAIL_PASSWORD", default_value = "secret")]
+    mail_password: String,
     #[arg(long, env = "PM_COMPONENT_SECRET", default_value = "secret")]
     component_secret: String,
     /// Holds the signing key across runs (the homeserver caches it).
@@ -58,6 +70,7 @@ pub struct Bridge {
 pub enum Side {
     Xmpp(xmpp::Outbound),
     Folder(folder::Folder),
+    Email(email::Email),
 }
 
 impl Bridge {
@@ -65,7 +78,7 @@ impl Bridge {
     pub fn xmpp(&self) -> &xmpp::Outbound {
         match &self.side {
             Side::Xmpp(x) => x,
-            Side::Folder(_) => unreachable!("xmpp task without an xmpp side"),
+            Side::Folder(_) | Side::Email(_) => unreachable!("xmpp task without an xmpp side"),
         }
     }
 }
@@ -75,6 +88,7 @@ impl Side {
         match self {
             Side::Xmpp(x) => x.directory(bridge, user).await,
             Side::Folder(f) => Ok(f.directory(user)),
+            Side::Email(e) => e.directory(bridge, user).await,
         }
     }
 
@@ -93,6 +107,7 @@ impl Side {
                 .claim(algorithm)
                 .map(|(id, key)| (id.clone(), key.clone()))),
             Side::Folder(f) => Ok(f.claim(user, device, algorithm)),
+            Side::Email(e) => e.claim(bridge, user, device, algorithm).await,
         }
     }
 
@@ -107,6 +122,7 @@ impl Side {
         match self {
             Side::Xmpp(x) => x.deliver(bridge, sender, ev_type, message_id, messages).await,
             Side::Folder(f) => f.deliver(bridge, sender, ev_type, messages),
+            Side::Email(e) => e.deliver(bridge, sender, ev_type, messages).await,
         }
     }
 }
@@ -150,9 +166,15 @@ async fn main() {
     rustls::crypto::ring::default_provider().install_default().ok();
 
     let (outbound, rx) = xmpp::Outbound::new();
-    let side = match &args.folder {
-        Some(root) => Side::Folder(folder::Folder::new(root.clone(), &args.data)),
-        None => Side::Xmpp(outbound),
+    let side = match (&args.folder, &args.imap) {
+        (Some(root), _) => Side::Folder(folder::Folder::new(root.clone(), &args.data)),
+        (None, Some(imap)) => Side::Email(email::Email::new(
+            imap.clone(),
+            &args.smtp,
+            args.mail_login.clone(),
+            args.mail_password.clone(),
+        )),
+        (None, None) => Side::Xmpp(outbound),
     };
     let bridge = Arc::new(Bridge {
         server_name: args.server_name.parse().expect("server name"),
@@ -171,6 +193,9 @@ async fn main() {
     match bridge.side {
         Side::Folder(_) => {
             tokio::spawn(folder::run(bridge.clone()));
+        }
+        Side::Email(_) => {
+            tokio::spawn(email::run(bridge.clone()));
         }
         Side::Xmpp(_) => {
             tokio::spawn(xmpp::run(

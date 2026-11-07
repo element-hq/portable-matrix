@@ -39,14 +39,14 @@ pub struct Folder {
 }
 
 /// A to-device message as it sits in an inbox (the SDK's `Letter`).
-#[derive(Serialize, Deserialize)]
-struct Letter {
-    sender: String,
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Letter {
+    pub sender: String,
     #[serde(rename = "type")]
-    event_type: String,
+    pub event_type: String,
     /// Target device ids joined by commas, or `*`.
-    device: String,
-    content: Value,
+    pub device: String,
+    pub content: Value,
 }
 
 #[derive(Serialize, Deserialize)]

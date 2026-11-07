@@ -48,3 +48,7 @@ Known limits: key claims from XMPP take fallback keys only (nothing can consume 
 ## Boson over a shared folder
 
 Step 4 (2026-11-07): the SDK carries boson through a plain directory (`FS.md`), multiverse (the rust-sdk TUI) is the folder client, and `portable-bridge --folder` bridges it to Synapse. Branch `matthew/portable-matrix/3-fs` of the SDK. `FS.md` §5 has the run steps; `photon/folder.spec.ts` in aurora-testing is the browser-plus-TUI demo.
+
+## Boson over email
+
+Step 5 (2026-11-07): the SDK carries boson by SMTP and IMAP (`EMAIL.md`), with keys handled the Autocrypt way (every mail carries its sender's directory; first contact and one-time keys are request and reply mails). Stalwart is the dev mail server (`stalwart/up.sh`), multiverse takes `--imap`, and `portable-bridge --imap` bridges it to Synapse. Branch `matthew/portable-matrix/4-email` of the SDK. `EMAIL.md` §6 has the run steps; `photon/email.spec.ts` in aurora-testing is the browser-plus-TUI demo.
