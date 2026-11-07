@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 docker build -q -t portable-matrix-prosody . >/dev/null
 docker rm -f portable-matrix-prosody >/dev/null 2>&1 || true
 docker run -d --name portable-matrix-prosody -p 5222:5222 -p 5280:5280 \
-  -e PM_USERS="${PM_USERS:-alice:secret bob:secret carol:secret dave:secret}" \
+  -e PM_LOG="${PM_LOG:-info}" -e PM_USERS="${PM_USERS:-alice:secret bob:secret carol:secret dave:secret}" \
   portable-matrix-prosody >/dev/null
 for _ in $(seq 1 30); do
   curl -s -o /dev/null http://localhost:5280/xmpp-websocket 2>/dev/null && { echo "prosody up: ws://localhost:5280/xmpp-websocket"; exit 0; }

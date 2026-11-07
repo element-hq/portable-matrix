@@ -3,7 +3,7 @@
 daemonize = false
 admins = { }
 pidfile = "/var/run/prosody/prosody.pid"
-log = { { levels = { min = "info" }, to = "console" } }
+log = { { levels = { min = os.getenv("PM_LOG") or "info" }, to = "console" } }
 
 modules_enabled = {
     "roster"; "saslauth"; "disco"; "carbons"; "pep"; "mam";
