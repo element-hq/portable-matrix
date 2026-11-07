@@ -1,0 +1,305 @@
+//! The Matrix side: the server-server API a homeserver needs from
+//! `xmpp.localhost` (served), and the same API on the homeserver (called).
+
+use std::{net::SocketAddr, sync::Arc};
+
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    response::{IntoResponse, Response},
+    routing::{get, post, put},
+};
+use ruma::{
+    CanonicalJsonObject, CanonicalJsonValue,
+    serde::Base64,
+    signatures::sign_json,
+};
+use serde_json::{Map, Value, json};
+use tracing::{debug, info, warn};
+
+use crate::{Bridge, Error, keys};
+
+const KEY_ID: &str = "ed25519:1";
+
+pub async fn serve(bridge: Arc<Bridge>, listen: SocketAddr) {
+    let app = Router::new()
+        .route("/_matrix/key/v2/server", get(server_keys))
+        .route("/_matrix/key/v2/server/{key}", get(server_keys))
+        .route("/_matrix/federation/v1/version", get(version))
+        .route("/_matrix/federation/v1/send/{txn}", put(send))
+        .route("/_matrix/federation/v1/user/keys/query", post(keys_query))
+        .route("/_matrix/federation/v1/user/keys/claim", post(keys_claim))
+        .route("/_matrix/federation/v1/user/devices/{user}", get(devices))
+        .with_state(bridge);
+    let cert = rcgen::generate_simple_self_signed(vec!["xmpp.localhost".to_owned()])
+        .expect("self-signed certificate");
+    let tls = axum_server::tls_rustls::RustlsConfig::from_der(
+        vec![cert.cert.der().to_vec()],
+        cert.key_pair.serialize_der(),
+    )
+    .await
+    .expect("tls config");
+    info!(%listen, "federation listening");
+    axum_server::bind_rustls(listen, tls)
+        .serve(app.into_make_service())
+        .await
+        .expect("federation listener");
+}
+
+/// A Matrix error body with its status.
+struct Fail(StatusCode, &'static str, String);
+
+impl IntoResponse for Fail {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "errcode": self.1, "error": self.2 }))).into_response()
+    }
+}
+
+impl From<Error> for Fail {
+    fn from(e: Error) -> Self {
+        Fail(StatusCode::BAD_GATEWAY, "M_UNKNOWN", e.to_string())
+    }
+}
+
+/// The `origin` of an `X-Matrix` header. Not verified: the dev rig is one
+/// homeserver on one host (BRIDGE.md §3).
+// ponytail: fetch the origin's key and verify the signature before this
+// faces anything but the dev rig.
+fn origin(headers: &HeaderMap, bridge: &Bridge) -> Result<(), Fail> {
+    let value = headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("X-Matrix "))
+        .ok_or_else(|| Fail(StatusCode::UNAUTHORIZED, "M_UNAUTHORIZED", "no X-Matrix".into()))?;
+    let origin = value
+        .split(',')
+        .filter_map(|p| p.split_once('='))
+        .find(|(k, _)| k.trim() == "origin")
+        .map(|(_, v)| v.trim().trim_matches('"').to_owned());
+    if origin.as_deref() != Some(bridge.peer_name.as_str()) {
+        return Err(Fail(
+            StatusCode::UNAUTHORIZED,
+            "M_UNAUTHORIZED",
+            format!("origin {origin:?} is not {}", bridge.peer_name),
+        ));
+    }
+    Ok(())
+}
+
+fn public_key(bridge: &Bridge) -> String {
+    Base64::<ruma::serde::base64::Standard>::new(bridge.key.public_key().to_vec()).encode()
+}
+
+async fn server_keys(State(bridge): State<Arc<Bridge>>) -> Json<Value> {
+    let mut obj: CanonicalJsonObject = CanonicalJsonObject::new();
+    obj.insert("server_name".into(), CanonicalJsonValue::String(bridge.server_name.to_string()));
+    obj.insert(
+        "valid_until_ts".into(),
+        CanonicalJsonValue::Integer((keys::now_ms() + 24 * 3600 * 1000).try_into().unwrap_or_default()),
+    );
+    let mut verify = CanonicalJsonObject::new();
+    let mut key = CanonicalJsonObject::new();
+    key.insert("key".into(), CanonicalJsonValue::String(public_key(&bridge)));
+    verify.insert(KEY_ID.into(), CanonicalJsonValue::Object(key));
+    obj.insert("verify_keys".into(), CanonicalJsonValue::Object(verify));
+    obj.insert("old_verify_keys".into(), CanonicalJsonValue::Object(CanonicalJsonObject::new()));
+    sign_json(bridge.server_name.as_str(), &bridge.key, &mut obj).expect("signable");
+    Json(serde_json::to_value(CanonicalJsonValue::Object(obj)).expect("json"))
+}
+
+async fn version() -> Json<Value> {
+    Json(json!({ "server": { "name": "portable-bridge", "version": env!("CARGO_PKG_VERSION") } }))
+}
+
+/// A transaction from the homeserver: only `m.direct_to_device` EDUs matter.
+async fn send(
+    State(bridge): State<Arc<Bridge>>,
+    Path(txn): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, Fail> {
+    origin(&headers, &bridge)?;
+    let edus = body["edus"].as_array().cloned().unwrap_or_default();
+    debug!(%txn, edus = edus.len(), "transaction");
+    for edu in edus {
+        if edu["edu_type"] != "m.direct_to_device" {
+            continue;
+        }
+        let content = &edu["content"];
+        let (Some(sender), Some(ev_type), Some(messages)) = (
+            content["sender"].as_str(),
+            content["type"].as_str(),
+            content["messages"].as_object(),
+        ) else {
+            warn!("malformed m.direct_to_device");
+            continue;
+        };
+        let message_id = content["message_id"].as_str().unwrap_or(&txn);
+        bridge.xmpp.deliver(&bridge, sender, ev_type, message_id, messages).await;
+    }
+    Ok(Json(json!({ "pdus": {} })))
+}
+
+async fn keys_query(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, Fail> {
+    origin(&headers, &bridge)?;
+    let mut device_keys = Map::new();
+    let mut master = Map::new();
+    let mut self_signing = Map::new();
+    for user in body["device_keys"].as_object().map(|m| m.keys()).into_iter().flatten() {
+        let directory = bridge.xmpp.directory(&bridge, user).await?;
+        device_keys.insert(user.clone(), Value::Object(directory.device_keys.into_iter().collect()));
+        if let Some(k) = directory.master_key {
+            master.insert(user.clone(), k);
+        }
+        if let Some(k) = directory.self_signing_key {
+            self_signing.insert(user.clone(), k);
+        }
+    }
+    Ok(Json(json!({
+        "device_keys": device_keys,
+        "master_keys": master,
+        "self_signing_keys": self_signing,
+    })))
+}
+
+async fn keys_claim(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, Fail> {
+    origin(&headers, &bridge)?;
+    let mut claimed = Map::new();
+    for (user, devices) in body["one_time_keys"].as_object().into_iter().flatten() {
+        let mut per_device = Map::new();
+        for (device, algorithm) in devices.as_object().into_iter().flatten() {
+            let pool = bridge.xmpp.key_pool(&bridge, user, device).await?;
+            if let Some((id, key)) = pool.claim(algorithm.as_str().unwrap_or("signed_curve25519")) {
+                per_device.insert(device.clone(), json!({ id: key }));
+            }
+        }
+        claimed.insert(user.clone(), Value::Object(per_device));
+    }
+    Ok(Json(json!({ "one_time_keys": claimed })))
+}
+
+async fn devices(
+    State(bridge): State<Arc<Bridge>>,
+    Path(user): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, Fail> {
+    origin(&headers, &bridge)?;
+    let directory = bridge.xmpp.directory(&bridge, &user).await?;
+    Ok(Json(keys::devices_response(&user, &directory)))
+}
+
+// ---- the homeserver, called ----------------------------------------------
+
+impl Bridge {
+    /// A signed federation request to the homeserver.
+    async fn federation(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Error> {
+        let mut to_sign = CanonicalJsonObject::new();
+        to_sign.insert("method".into(), CanonicalJsonValue::String(method.into()));
+        to_sign.insert("uri".into(), CanonicalJsonValue::String(path.into()));
+        to_sign.insert("origin".into(), CanonicalJsonValue::String(self.server_name.to_string()));
+        to_sign.insert("destination".into(), CanonicalJsonValue::String(self.peer_name.to_string()));
+        if let Some(body) = &body {
+            let content = CanonicalJsonValue::try_from(body.clone())
+                .map_err(|e| Error::Other(format!("body is not canonical json: {e}")))?;
+            to_sign.insert("content".into(), content);
+        }
+        sign_json(self.server_name.as_str(), &self.key, &mut to_sign)
+            .map_err(|e| Error::Other(e.to_string()))?;
+        let sig = to_sign
+            .get("signatures")
+            .and_then(|s| s.as_object())
+            .and_then(|s| s.get(self.server_name.as_str()))
+            .and_then(|s| s.as_object())
+            .and_then(|s| s.get(KEY_ID))
+            .and_then(|s| s.as_str())
+            .ok_or_else(|| Error::Other("no signature produced".into()))?
+            .to_owned();
+        let auth = format!(
+            "X-Matrix origin=\"{}\",destination=\"{}\",key=\"{KEY_ID}\",sig=\"{sig}\"",
+            self.server_name, self.peer_name
+        );
+        let url = format!("{}{path}", self.peer_url);
+        let mut request = match method {
+            "PUT" => self.http.put(&url),
+            "POST" => self.http.post(&url),
+            _ => self.http.get(&url),
+        }
+        .header(AUTHORIZATION, auth);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        let text = response.text().await?;
+        if !status.is_success() {
+            return Err(Error::Peer { status: status.as_u16(), body: text });
+        }
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    /// One `m.direct_to_device` EDU in a transaction of its own.
+    pub async fn send_to_device(
+        &self,
+        sender: &str,
+        ev_type: &str,
+        message_id: &str,
+        messages: Value,
+    ) -> Result<(), Error> {
+        let txn = format!("{}-{}", keys::now_ms(), rand::random::<u32>());
+        let body = json!({
+            "origin": self.server_name,
+            "origin_server_ts": keys::now_ms(),
+            "pdus": [],
+            "edus": [{
+                "edu_type": "m.direct_to_device",
+                "content": {
+                    "sender": sender,
+                    "type": ev_type,
+                    "message_id": message_id,
+                    "messages": messages,
+                },
+            }],
+        });
+        self.federation("PUT", &format!("/_matrix/federation/v1/send/{txn}"), Some(body)).await?;
+        Ok(())
+    }
+
+    /// A homeserver user's directory: every device's keys and the
+    /// cross-signing keys, from one keys query.
+    pub async fn directory_of(&self, user: &str) -> Result<keys::Directory, Error> {
+        let answer = self
+            .federation(
+                "POST",
+                "/_matrix/federation/v1/user/keys/query",
+                Some(json!({ "device_keys": { user: [] } })),
+            )
+            .await?;
+        Ok(keys::Directory::from_query(user, &answer))
+    }
+
+    /// Claim one key for a homeserver user's device.
+    pub async fn claim(&self, user: &str, device: &str) -> Result<keys::KeyPool, Error> {
+        let answer = self
+            .federation(
+                "POST",
+                "/_matrix/federation/v1/user/keys/claim",
+                Some(json!({ "one_time_keys": { user: { device: "signed_curve25519" } } })),
+            )
+            .await?;
+        let claimed = answer["one_time_keys"][user][device].as_object().cloned().unwrap_or_default();
+        Ok(claimed
+            .iter()
+            .next()
+            .map(|(id, key)| keys::KeyPool::of_claimed(id, key))
+            .unwrap_or_default())
+    }
+}

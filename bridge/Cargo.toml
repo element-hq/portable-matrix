@@ -1,0 +1,26 @@
+[package]
+name = "portable-bridge"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "Matrix federation on one side, an XMPP component on the other: boson to-device traffic and keys, relayed"
+
+[dependencies]
+axum = "0.8"
+axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+minidom = "0.19"
+rand = "0.9"
+rcgen = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ruma = { version = "0.15.1", features = ["federation-api-c", "federation-api-s", "client-api-c", "rand", "signatures"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-xmpp = { version = "6", default-features = false, features = ["component", "insecure-tcp", "aws_lc_rs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+xmpp-parsers = { version = "0.23", features = ["component"] }
