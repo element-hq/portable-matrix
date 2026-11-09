@@ -258,7 +258,11 @@ pub async fn run(
                 }
                 stanza = component.next() => {
                     let Some(stanza) = stanza else { break };
-                    tap::log(Proto::Xmpp, Dir::In, &format!("component {domain}"), &wire(&stanza));
+                    let w = wire(&stanza);
+                    // Keepalive answers would drown a tailed log.
+                    if !w.contains("id='ping") {
+                        tap::log(Proto::Xmpp, Dir::In, &format!("component {domain}"), &w);
+                    }
                     let bridge = bridge.clone();
                     tokio::spawn(async move { handle(bridge, stanza).await });
                 }
