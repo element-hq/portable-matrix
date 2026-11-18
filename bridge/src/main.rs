@@ -11,6 +11,7 @@ mod email;
 mod folder;
 mod keys;
 mod matrix;
+mod notify;
 mod tap;
 mod xmpp;
 
@@ -72,6 +73,13 @@ struct Args {
     atproto_password: String,
     #[arg(long, env = "PM_ATPROTO_DOMAIN", default_value = "plc.atproto.invalid")]
     atproto_domain: String,
+    /// The notify relay (plain HTTP): where the PDS pushes space updates and
+    /// atproto clients long-poll for them. Runs with the atproto side.
+    #[arg(long, env = "PM_NOTIFY_LISTEN", default_value = "0.0.0.0:8450")]
+    notify_listen: SocketAddr,
+    /// The relay as the PDS reaches it.
+    #[arg(long, env = "PM_NOTIFY_URL", default_value = "http://localhost:8450")]
+    notify_url: String,
     /// Holds the signing key across runs (the homeserver caches it).
     #[arg(long, env = "PM_DATA", default_value = "data")]
     data: PathBuf,
@@ -256,6 +264,7 @@ async fn main() {
             args.atproto_password.clone(),
             args.atproto_domain.clone(),
             &args.data,
+            args.notify_url.trim_end_matches('/').to_owned(),
         );
         sides.push((args.atproto_domain.clone(), Side::Atproto(side)));
     }
@@ -283,7 +292,9 @@ async fn main() {
                 tokio::spawn(email::run(bridge.clone(), domain.clone()));
             }
             Side::Atproto(_) => {
-                tokio::spawn(atproto::run(bridge.clone(), domain.clone()));
+                let relay = Arc::new(notify::Relay::default());
+                tokio::spawn(notify::serve(relay.clone(), args.notify_listen));
+                tokio::spawn(atproto::run(bridge.clone(), domain.clone(), relay));
             }
             Side::Xmpp(_) => {
                 for (foreign, rx) in std::mem::take(&mut components) {

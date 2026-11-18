@@ -8,7 +8,10 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -22,6 +25,7 @@ use crate::{
     Bridge, Error,
     folder::Letter,
     keys::{Directory, KeyPool},
+    notify::Relay,
     tap::{self, Dir, Proto},
 };
 
@@ -34,9 +38,12 @@ const CLAIM: &str = "io.element.portable.claim";
 const KEYS_REQUEST: &str = "io.element.portable.keys_request";
 const CLAIM_REQUEST: &str = "io.element.portable.claim_request";
 
+/// How often the inbox is read while the host is not notifying us.
 const POLL: Duration = Duration::from_secs(1);
-/// Every this many polls, republish the foreign users whose keys changed.
-const REFRESH_EVERY: u32 = 15;
+/// How often the foreign users whose keys changed are republished; also how
+/// long a notification can go missing (the host sends them best-effort)
+/// before the inbox is read anyway.
+const REFRESH: Duration = Duration::from_secs(15);
 /// Space credentials live for ten minutes.
 const CREDENTIAL_AGE: Duration = Duration::from_secs(480);
 // ponytail: sign in again rather than refresh; the session outlives this.
@@ -59,6 +66,11 @@ pub struct Atproto {
     /// DID to PDS.
     hosts: Mutex<HashMap<String, String>>,
     cursor_file: PathBuf,
+    /// Where the PDS reaches our notify relay, and our inbox's token there.
+    notify_url: String,
+    notify_token: OnceLock<String>,
+    /// Whether the host took our last registration: if not, we poll.
+    notified: AtomicBool,
 }
 
 /// What a device publishes of itself (and the bridge of a foreign user).
@@ -86,7 +98,7 @@ fn inbox(did: &str) -> String {
 }
 
 impl Atproto {
-    pub fn new(pds: &str, plc: &str, handle: String, password: String, domain: String, data: &std::path::Path) -> Atproto {
+    pub fn new(pds: &str, plc: &str, handle: String, password: String, domain: String, data: &std::path::Path, notify_url: String) -> Atproto {
         let key = loop {
             if let Ok(key) = SigningKey::from_slice(&rand::random::<[u8; 32]>()) {
                 break key;
@@ -108,6 +120,9 @@ impl Atproto {
             credential: Default::default(),
             hosts: Default::default(),
             cursor_file: data.join("atproto-cursor.json"),
+            notify_url,
+            notify_token: OnceLock::new(),
+            notified: AtomicBool::new(false),
         }
     }
 
@@ -214,8 +229,25 @@ impl Atproto {
         let request = self.http.get(Self::url(&self.pds, nsid)).query(&[("space", &space)]).bearer_auth(jwt);
         let token = self.finish(nsid, request).await?;
         let nsid = "com.atproto.space.authorizeSpaceSync";
-        let body = json!({ "space": space, "credentialKey": self.key_did, "delegationToken": token["token"] });
-        let granted = self.finish(nsid, self.http.post(Self::url(&self.pds, nsid)).json(&body)).await?;
+        let mut body = json!({ "space": space, "credentialKey": self.key_did, "delegationToken": token["token"] });
+        // Each authorization renews the registration, which otherwise lapses
+        // with the credential.
+        if let Some(token) = self.notify_token.get() {
+            body["notify"] = json!({ "endpoint": self.notify_url, "token": token });
+        }
+        let authorize = |body: &Value| self.finish(nsid, self.http.post(Self::url(&self.pds, nsid)).json(body));
+        let granted = match authorize(&body).await {
+            Err(e) if e.to_string().contains("RegistrationNotConfirmed") => {
+                warn!(url = %self.notify_url, "the PDS cannot reach our notify relay (--notify-url): polling");
+                self.notified.store(false, Ordering::SeqCst);
+                body.as_object_mut().map(|b| b.remove("notify"));
+                authorize(&body).await?
+            }
+            granted => {
+                self.notified.store(body.get("notify").is_some(), Ordering::SeqCst);
+                granted?
+            }
+        };
         let credential = granted["credential"].as_str().ok_or_else(|| other("no credential"))?.to_owned();
         *cached = Some((credential.clone(), Instant::now()));
         Ok(credential)
@@ -492,8 +524,9 @@ impl Atproto {
     }
 }
 
-/// Poll our inbox for as long as the bridge runs.
-pub async fn run(bridge: Arc<Bridge>, domain: String) {
+/// Read our inbox whenever the host says it changed, for as long as the
+/// bridge runs.
+pub async fn run(bridge: Arc<Bridge>, domain: String, relay: Arc<Relay>) {
     let Some(crate::Side::Atproto(side)) = bridge.sides.iter().find(|(d, _)| *d == domain).map(|(_, s)| s) else {
         return;
     };
@@ -522,14 +555,18 @@ pub async fn run(bridge: Arc<Bridge>, domain: String) {
     {
         warn!(error = %e, "atproto side: no inbox space");
     }
-    info!(%did, pds = %side.pds, "atproto side polling; clients name this DID as their bridge");
+    info!(%did, pds = %side.pds, "atproto side up; clients name this DID as their bridge");
+    let mut updates = relay.subscribe(&inbox(&did)).map(|(token, updates)| {
+        let _ = side.notify_token.set(token);
+        updates
+    });
 
     let stored: Option<Cursor> = std::fs::read(&side.cursor_file).ok().and_then(|b| serde_json::from_slice(&b).ok());
     let mut fresh = stored.is_none();
     let mut cursor = stored.unwrap_or_default();
     // What we last published of each foreign user.
     let mut published: HashMap<String, String> = HashMap::new();
-    let mut polls = 0u32;
+    let mut refreshed = Instant::now();
     loop {
         match side.read_inbox(&bridge, &mut cursor, fresh, &mut published).await {
             Ok(moved) => {
@@ -542,8 +579,8 @@ pub async fn run(bridge: Arc<Bridge>, domain: String) {
             }
             Err(e) => warn!(error = %e, "reading the inbox failed"),
         }
-        polls += 1;
-        if polls % REFRESH_EVERY == 0 {
+        if refreshed.elapsed() >= REFRESH {
+            refreshed = Instant::now();
             for user in side.published_users().await.unwrap_or_default() {
                 match side.publish(&bridge, &user, published.get(&user).map(String::as_str)).await {
                     Ok(now) => {
@@ -553,6 +590,12 @@ pub async fn run(bridge: Arc<Bridge>, domain: String) {
                 }
             }
         }
-        tokio::time::sleep(POLL).await;
+        match &mut updates {
+            // An update that came while we were reading counts as unseen.
+            Some(updates) if side.notified.load(Ordering::SeqCst) => {
+                let _ = tokio::time::timeout(REFRESH, updates.changed()).await;
+            }
+            _ => tokio::time::sleep(POLL).await,
+        }
     }
 }

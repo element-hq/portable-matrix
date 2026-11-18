@@ -22,6 +22,7 @@ Code: SDK `crates/matrix-sdk/src/photon/portable/atproto.rs` (branch
 | `/keys/query`, `/keys/claim` | unauthenticated `com.atproto.repo.listRecords` on the user's PDS (found through PLC) |
 | `/sendToDevice` | a record `io.element.portable.letter` in the **sender's** repo of the **recipient's** inbox space `at://<recipient>/space/io.element.portable.inbox/self` |
 | `/sync` | `com.atproto.space.listWriters` on our own inbox, then `listRepoOps` on each writer's PDS |
+| `/sync`'s long poll | a long poll of a notify relay, which the PDS tells of each write to the inbox (see "Push") |
 | global account data (secret storage) | a record `io.element.portable.accountData/<event type>` in a personal space of the user's own, `at://<user>/space/io.element.portable.account/self` |
 
 A user's devices share one cross-signing identity, as on Matrix: the first
@@ -65,6 +66,37 @@ networks, and the bridge is that domain's homeserver towards Synapse.
 Requests are letters and answers are public records because that is what a
 client already knows how to write and to poll, and none of it is secret.
 
+## Push
+
+Spaces have no subscription for clients (the alpha's only websocket lexicons
+are `sync.subscribeRepos` and `label.subscribeLabels`). What they have is a
+webhook between servers: `authorizeSpaceSync` takes `notify: {endpoint,
+token}`, the host confirms it (`confirmRegistration`, a challenge the endpoint
+echoes) and then POSTs `notifySpaceUpdate` there on every write, until the
+registration lapses with the credential (ten minutes; each authorization
+renews it). A client has no URL to be notified at, so the bridge runs a relay
+(`bridge/src/notify.rs`, plain HTTP on `--notify-listen`, default `:8450`;
+`--notify-url` is how the PDS reaches it):
+
+| | |
+|---|---|
+| `POST /subscribe?space=at://...` | `{"token"}`, minted for that space |
+| `GET /wait?token=&since=N` | `{"seq": M}` once M > N, or after 25s with whatever it is; 404 for a token it has forgotten |
+| `POST /xrpc/com.atproto.space.confirmRegistration` | from the host: echoes the challenge if the token is ours for that space |
+| `POST /xrpc/com.atproto.space.notifySpaceUpdate` | from the host: adds one to the token's `seq` |
+
+A client (`AtprotoConfig.notify`, the relay's URL) subscribes, registers the
+token with its next credential, and reads its inbox each time `/wait`
+answers; the 25s of silence is the fallback for a notification the host lost
+(it sends them best-effort). With no relay, or when the PDS answers
+`RegistrationNotConfirmed` (it cannot reach the relay), the inbox is polled
+every second as before, and each new credential tries to register again. The
+bridge's own inbox subscribes to the relay in process.
+
+The relay sees which inbox changed and when, and the address that waits on
+it; it needs no credentials and holds none. Anyone may subscribe (the token
+is the capability), so it only bounds how many.
+
 ## What a PDS sees
 
 Ciphertext, plus who wrote to whose inbox and when (as a homeserver sees for
@@ -87,8 +119,10 @@ would check. `social-app/matrix-sdk/e2e.mjs` asserts the stored letters are
 
 ## Deferred (each marked `ponytail:` in the code)
 
-- Polling (1s inbox, 10s device records). Push: `authorizeSpaceSync.notify`
-  needs a server; Jetstream would cover the public device records.
+- Device records are still polled (10s), as are a bridge's answers to keys
+  and claim requests (500ms, while one is awaited): they are public records,
+  so Jetstream filtered on the collection would cover them. The relay is
+  unauthenticated, and a client's long poll has no timeout of its own.
 - Letters are never deleted from the sender's repo.
 - did:plc only. One-time keys cannot be consumed from someone else's repo, so
   claims use fallback keys (as over XMPP).
@@ -114,6 +148,8 @@ cd social-app && pnpm e2e:mock-server          # needs docker
 curl -X POST 'localhost:1986/?users&follows&posts'   # alice/bob/carla .test, hunter2
 
 # 2. the transport
+#    (polled; pushed with PORTABLE_ATPROTO_NOTIFY=http://localhost:8450 and
+#    the bridge below running)
 cd sdk-portable && PORTABLE_ATPROTO_PDS=http://localhost:3000 \
   cargo test -p matrix-sdk --features experimental-xmpp,testing,sqlite --test integration atproto::
 
@@ -137,6 +173,9 @@ cd portable-matrix/bridge && cargo run -- --no-xmpp --atproto-pds http://localho
 # its log names the bridge's DID; give it to the clients:
 #   SDK test:   PORTABLE_MATRIX_HS=http://localhost:8028 PORTABLE_ATPROTO_BRIDGE=did:plc:... (atproto::test_a_matrix_user_and_an_atproto_user_share_rooms)
 #   social-app: EXPO_PUBLIC_MATRIX_BRIDGE_DID=did:plc:... pnpm web
+# and for push (the relay is up whenever the atproto side is):
+#   SDK tests:  PORTABLE_ATPROTO_NOTIFY=http://localhost:8450
+#   social-app: EXPO_PUBLIC_MATRIX_NOTIFY_URL=http://localhost:8450
 #   browsers:   cd aurora-portable && yarn dev; cd aurora-testing-portable && npx playwright test -c photon photon/atproto.spec.ts
 ```
 
