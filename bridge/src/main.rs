@@ -77,7 +77,8 @@ struct Args {
     /// atproto clients long-poll for them. Runs with the atproto side.
     #[arg(long, env = "PM_NOTIFY_LISTEN", default_value = "0.0.0.0:8450")]
     notify_listen: SocketAddr,
-    /// The relay as the PDS reaches it.
+    /// The relay as the PDS and the clients reach it; a client's proof of
+    /// who it is must be addressed to `did:web` of this host.
     #[arg(long, env = "PM_NOTIFY_URL", default_value = "http://localhost:8450")]
     notify_url: String,
     /// Holds the signing key across runs (the homeserver caches it).
@@ -292,7 +293,7 @@ async fn main() {
                 tokio::spawn(email::run(bridge.clone(), domain.clone()));
             }
             Side::Atproto(_) => {
-                let relay = Arc::new(notify::Relay::default());
+                let relay = Arc::new(notify::Relay::new(&args.notify_url, &args.atproto_plc));
                 tokio::spawn(notify::serve(relay.clone(), args.notify_listen));
                 tokio::spawn(atproto::run(bridge.clone(), domain.clone(), relay));
             }

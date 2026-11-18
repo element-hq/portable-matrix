@@ -80,7 +80,7 @@ renews it). A client has no URL to be notified at, so the bridge runs a relay
 
 | | |
 |---|---|
-| `POST /subscribe?space=at://...` | `{"token"}`, minted for that space |
+| `POST /subscribe?space=at://...` | `{"token"}`, minted for that space; needs `Authorization: Bearer <service auth JWT>` |
 | `GET /wait?token=&since=N` | `{"seq": M}` once M > N, or after 25s with whatever it is; 404 for a token it has forgotten |
 | `POST /xrpc/com.atproto.space.confirmRegistration` | from the host: echoes the challenge if the token is ours for that space |
 | `POST /xrpc/com.atproto.space.notifySpaceUpdate` | from the host: adds one to the token's `seq` |
@@ -93,9 +93,19 @@ answers; the 25s of silence is the fallback for a notification the host lost
 every second as before, and each new credential tries to register again. The
 bridge's own inbox subscribes to the relay in process.
 
-The relay sees which inbox changed and when, and the address that waits on
-it; it needs no credentials and holds none. Anyone may subscribe (the token
-is the capability), so it only bounds how many.
+Subscribing is authenticated the way atproto services are: the client asks
+its PDS for a service auth JWT (`com.atproto.server.getServiceAuth`, audience
+`did:web:<the relay's host, %3A port>`, method
+`io.element.portable.notify.subscribe`), which the account's signing key
+signs. The relay checks audience, method and expiry, that the issuer is the
+DID the space belongs to (so only your own spaces), and the signature against
+the `#atproto` key of the issuer's DID document from PLC (secp256k1 or
+P-256). Waiting needs only the token, which nobody else was given; the host's
+two calls carry it too. A space keeps at most 16 live tokens.
+
+The audience comes from `--notify-url`, so clients must know the relay by
+that same host. The relay sees which inbox changed and when, and the address
+that waits on it; it holds no credentials.
 
 ## What a PDS sees
 
@@ -121,8 +131,10 @@ would check. `social-app/matrix-sdk/e2e.mjs` asserts the stored letters are
 
 - Device records are still polled (10s), as are a bridge's answers to keys
   and claim requests (500ms, while one is awaited): they are public records,
-  so Jetstream filtered on the collection would cover them. The relay is
-  unauthenticated, and a client's long poll has no timeout of its own.
+  so Jetstream filtered on the collection would cover them. A client's long
+  poll has no timeout of its own. The relay does not remember JWT ids, so one
+  can be replayed for its minute; an OAuth session would need the `rpc` scope
+  for the relay's audience (the app uses a password session).
 - Letters are never deleted from the sender's repo.
 - did:plc only. One-time keys cannot be consumed from someone else's repo, so
   claims use fallback keys (as over XMPP).
