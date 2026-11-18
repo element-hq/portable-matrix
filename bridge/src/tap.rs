@@ -11,6 +11,7 @@ pub enum Proto {
     Matrix,
     Xmpp,
     Email,
+    Atproto,
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +35,7 @@ pub fn log(proto: Proto, dir: Dir, title: &str, body: &str) {
         Proto::Matrix => ("matrix", "32"),
         Proto::Xmpp => ("xmpp", "35"),
         Proto::Email => ("email", "33"),
+        Proto::Atproto => ("atproto", "36"),
     };
     let arrow = match dir {
         Dir::In => "<<< in ",

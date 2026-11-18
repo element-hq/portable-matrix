@@ -389,14 +389,15 @@ impl Bridge {
         Ok(keys::Directory::from_query(user, &answer))
     }
 
-    /// Claim one key for a homeserver user's device.
-    pub async fn claim_of(&self, user: &str, device: &str) -> Result<Option<(String, Value)>, Error> {
+    /// Claim one key of `algorithm` (an Olm one-time key, an MLS key
+    /// package) for a homeserver user's device.
+    pub async fn claim_of(&self, user: &str, device: &str, algorithm: &str) -> Result<Option<(String, Value)>, Error> {
         let answer = self
             .federation(
                 &self.origin_for(user),
                 "POST",
                 "/_matrix/federation/v1/user/keys/claim",
-                Some(json!({ "one_time_keys": { user: { device: "signed_curve25519" } } })),
+                Some(json!({ "one_time_keys": { user: { device: algorithm } } })),
             )
             .await?;
         let claimed = answer["one_time_keys"][user][device].as_object().cloned().unwrap_or_default();

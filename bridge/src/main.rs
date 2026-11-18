@@ -6,6 +6,7 @@
 //! `@alice:xmpp.localhost`, `@bob:matrix.localhost` and
 //! `@carol:mail.localhost` share a room. See `portable-matrix/BRIDGE.md`.
 
+mod atproto;
 mod email;
 mod folder;
 mod keys;
@@ -59,6 +60,18 @@ struct Args {
     mail_login: String,
     #[arg(long, env = "PM_MAIL_PASSWORD", default_value = "secret")]
     mail_password: String,
+    /// Bridge atproto (ATPROTO.md) too: the PDS the bridge has an account on.
+    #[arg(long, env = "PM_ATPROTO_PDS")]
+    atproto_pds: Option<String>,
+    #[arg(long, env = "PM_ATPROTO_PLC", default_value = "http://localhost:3001")]
+    atproto_plc: String,
+    /// The bridge's account, created on first use.
+    #[arg(long, env = "PM_ATPROTO_HANDLE", default_value = "bridge.test")]
+    atproto_handle: String,
+    #[arg(long, env = "PM_ATPROTO_PASSWORD", default_value = "hunter2")]
+    atproto_password: String,
+    #[arg(long, env = "PM_ATPROTO_DOMAIN", default_value = "plc.atproto.invalid")]
+    atproto_domain: String,
     /// Holds the signing key across runs (the homeserver caches it).
     #[arg(long, env = "PM_DATA", default_value = "data")]
     data: PathBuf,
@@ -84,6 +97,7 @@ pub enum Side {
     Xmpp(xmpp::Xmpp),
     Folder(folder::Folder),
     Email(email::Email),
+    Atproto(atproto::Atproto),
 }
 
 /// `example.org` of `@alice:example.org`.
@@ -125,6 +139,7 @@ impl Bridge {
             Side::Xmpp(x) => x.directory(self, user).await,
             Side::Folder(f) => Ok(f.directory(user)),
             Side::Email(e) => e.directory(self, user).await,
+            Side::Atproto(a) => a.directory(user).await,
         }
     }
 
@@ -136,7 +151,7 @@ impl Bridge {
         algorithm: &str,
     ) -> Result<Option<(String, Value)>, Error> {
         match self.side(user)? {
-            Side::Matrix => self.claim_of(user, device).await,
+            Side::Matrix => self.claim_of(user, device, algorithm).await,
             Side::Xmpp(x) => Ok(x
                 .key_pool(self, user, device)
                 .await?
@@ -144,6 +159,7 @@ impl Bridge {
                 .map(|(id, key)| (id.clone(), key.clone()))),
             Side::Folder(f) => Ok(f.claim(user, device, algorithm)),
             Side::Email(e) => e.claim(self, user, device, algorithm).await,
+            Side::Atproto(a) => a.claim(user, device, algorithm).await,
         }
     }
 
@@ -167,6 +183,7 @@ impl Bridge {
                 Side::Xmpp(x) => x.deliver(sender, ev_type, message_id, &mine),
                 Side::Folder(f) => f.deliver(sender, ev_type, &mine),
                 Side::Email(e) => e.deliver(self, sender, ev_type, &mine).await,
+                Side::Atproto(a) => a.deliver(sender, ev_type, &mine).await,
             }
         }
     }
@@ -219,6 +236,7 @@ async fn main() {
         let mut foreign = vec![args.peer_name.clone()];
         foreign.extend(args.folder.is_some().then(|| args.folder_domain.clone()));
         foreign.extend(args.imap.is_some().then(|| args.mail_domain.clone()));
+        foreign.extend(args.atproto_pds.is_some().then(|| args.atproto_domain.clone()));
         let (xmpp, rxs) = xmpp::Xmpp::new(&foreign);
         components = rxs;
         sides.push((args.xmpp_domain.clone(), Side::Xmpp(xmpp)));
@@ -229,6 +247,17 @@ async fn main() {
     if let Some(imap) = &args.imap {
         let email = email::Email::new(imap.clone(), &args.smtp, args.mail_login.clone(), args.mail_password.clone());
         sides.push((args.mail_domain.clone(), Side::Email(email)));
+    }
+    if let Some(pds) = &args.atproto_pds {
+        let side = atproto::Atproto::new(
+            pds,
+            &args.atproto_plc,
+            args.atproto_handle.clone(),
+            args.atproto_password.clone(),
+            args.atproto_domain.clone(),
+            &args.data,
+        );
+        sides.push((args.atproto_domain.clone(), Side::Atproto(side)));
     }
     let bridge = Arc::new(Bridge {
         peer_name: args.peer_name.parse().expect("peer name"),
@@ -252,6 +281,9 @@ async fn main() {
             }
             Side::Email(_) => {
                 tokio::spawn(email::run(bridge.clone(), domain.clone()));
+            }
+            Side::Atproto(_) => {
+                tokio::spawn(atproto::run(bridge.clone(), domain.clone()));
             }
             Side::Xmpp(_) => {
                 for (foreign, rx) in std::mem::take(&mut components) {
