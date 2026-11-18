@@ -47,6 +47,24 @@ reads. That choice removes the two hard parts of spaces for messaging:
 Record bodies are JSON strings in a one-field record (`{"body": "..."}`): the
 atproto data model has no floats and gives `$type`/`$bytes` meaning.
 
+## Bridging to Matrix and the rest
+
+The bridge (`bridge/`, `BRIDGE.md`) has an atproto side: an account on a PDS
+(`bridge.test` on the dev network, made on first run) with an inbox space
+like any user's. Atproto users are `@<id>:plc.atproto.invalid` to the other
+networks, and the bridge is that domain's homeserver towards Synapse.
+
+| Direction | How |
+|---|---|
+| others to an atproto user | the bridge writes the letter into the user's inbox from **its** repo; a client takes letters with a foreign sender from its configured bridge's repo only |
+| an atproto user to others | a letter in the **bridge's** inbox with a `recipient` field |
+| an atproto user's keys, for others | the bridge reads the user's public device records |
+| others' keys, for an atproto user | a letter `io.element.portable.keys_request` to the bridge, answered by a public record `io.element.portable.foreign/<user id less @>` in the bridge's repo (kept fresh from then on) |
+| claims (Olm one-time keys, MLS key packages) | a letter `io.element.portable.claim_request` with a nonce, answered by a public record `io.element.portable.claim/<nonce>` |
+
+Requests are letters and answers are public records because that is what a
+client already knows how to write and to poll, and none of it is secret.
+
 ## What a PDS sees
 
 Ciphertext, plus who wrote to whose inbox and when (as a homeserver sees for
@@ -80,8 +98,13 @@ would check. `social-app/matrix-sdk/e2e.mjs` asserts the stored letters are
 - Anyone can write to an inbox: no spam control (a `managedspace` policy
   whose app checks follows or a request list is the upgrade).
 - Web only in social-app (wasm); native needs the uniffi bindings as a
-  module. The store is unencrypted IndexedDB. No bridge side yet, so no mixed
-  rooms with Matrix/XMPP/email users.
+  module. The store is unencrypted IndexedDB.
+- The bridge is trusted as any relay here is: it cannot read or forge
+  messages (Olm and MLS), but it serves the other networks' keys, so an
+  atproto user verifies a bridged contact as they would anyone. A client
+  names one bridge, by DID, in its config; user ids with characters a record
+  key cannot hold are not escaped; bridged users get fallback-style claims
+  answered one request at a time (a public record per claim, never deleted).
 
 ## Running it
 
@@ -105,6 +128,20 @@ EXPO_PUBLIC_ENV=e2e EXPO_PUBLIC_PLC_URL=http://localhost:3001 \
   EXPO_PUBLIC_BLUESKY_PROXY_DID=did:plc:bw7ad3erl7btq6qwf66yqiov pnpm web   # :8081
 PLAYWRIGHT=../aurora-testing-portable/node_modules/playwright node matrix-sdk/e2e.mjs
 ```
+
+Mixed rooms with Matrix (aurora on the dev Synapse):
+
+```sh
+portable-matrix/synapse/up.sh                  # resolves plc.atproto.invalid to the host
+cd portable-matrix/bridge && cargo run -- --no-xmpp --atproto-pds http://localhost:3000
+# its log names the bridge's DID; give it to the clients:
+#   SDK test:   PORTABLE_MATRIX_HS=http://localhost:8028 PORTABLE_ATPROTO_BRIDGE=did:plc:... (atproto::test_a_matrix_user_and_an_atproto_user_share_rooms)
+#   social-app: EXPO_PUBLIC_MATRIX_BRIDGE_DID=did:plc:... pnpm web
+#   browsers:   cd aurora-portable && yarn dev; cd aurora-testing-portable && npx playwright test -c photon photon/atproto.spec.ts
+```
+
+In aurora, invite `@<the id of did:plc:id>:plc.atproto.invalid`; in the
+Encrypted tab, type a Matrix ID (`@bob:matrix.localhost`) where a handle goes.
 
 By hand: sign in as `alice.test` and (in another browser profile) `bob.test`
 with hosting provider `http://localhost:3000`, open the lock icon in the left
