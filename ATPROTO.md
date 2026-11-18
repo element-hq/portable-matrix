@@ -22,6 +22,14 @@ Code: SDK `crates/matrix-sdk/src/photon/portable/atproto.rs` (branch
 | `/keys/query`, `/keys/claim` | unauthenticated `com.atproto.repo.listRecords` on the user's PDS (found through PLC) |
 | `/sendToDevice` | a record `io.element.portable.letter` in the **sender's** repo of the **recipient's** inbox space `at://<recipient>/space/io.element.portable.inbox/self` |
 | `/sync` | `com.atproto.space.listWriters` on our own inbox, then `listRepoOps` on each writer's PDS |
+| global account data (secret storage) | a record `io.element.portable.accountData/<event type>` in a personal space of the user's own, `at://<user>/space/io.element.portable.account/self` |
+
+A user's devices share one cross-signing identity, as on Matrix: the first
+device makes it and puts its private keys in secret storage (encrypted under
+the recovery key, in the personal space); another device takes it on with the
+recovery key rather than making its own. Every device reads the one inbox
+(letters name the devices they are for), and devices watch their own
+account's device records, so the devices already in a room add a new one.
 
 Every user owns one inbox space: a `com.atproto.memberspace.policy` with
 `publicWrite: true` and no members, so anyone may write and only the owner
@@ -66,12 +74,9 @@ would check. `social-app/matrix-sdk/e2e.mjs` asserts the stored letters are
 - Letters are never deleted from the sender's repo.
 - did:plc only. One-time keys cannot be consumed from someone else's repo, so
   claims use fallback keys (as over XMPP).
-- One live device per account in practice. With no secret storage, every new
-  device makes its own cross-signing identity and the newest published one
-  wins, orphaning the others (found the hard way: test runs as alice.test
-  broke a hand-held alice session). The fix is the usual one, the
-  cross-signing secrets shared between a user's devices, for which a
-  `personalspace` is the obvious home.
+- Devices are linked by recovery key only (no verify-from-another-device
+  flow), and the app keeps the key in localStorage to show it again. A device
+  joins the account's rooms from then on; it gets no earlier history.
 - Anyone can write to an inbox: no spam control (a `managedspace` policy
   whose app checks follows or a request list is the upgrade).
 - Web only in social-app (wasm); native needs the uniffi bindings as a
