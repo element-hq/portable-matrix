@@ -66,6 +66,12 @@ would check. `social-app/matrix-sdk/e2e.mjs` asserts the stored letters are
 - Letters are never deleted from the sender's repo.
 - did:plc only. One-time keys cannot be consumed from someone else's repo, so
   claims use fallback keys (as over XMPP).
+- One live device per account in practice. With no secret storage, every new
+  device makes its own cross-signing identity and the newest published one
+  wins, orphaning the others (found the hard way: test runs as alice.test
+  broke a hand-held alice session). The fix is the usual one, the
+  cross-signing secrets shared between a user's devices, for which a
+  `personalspace` is the obvious home.
 - Anyone can write to an inbox: no spam control (a `managedspace` policy
   whose app checks follows or a request list is the upgrade).
 - Web only in social-app (wasm); native needs the uniffi bindings as a
