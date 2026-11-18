@@ -87,7 +87,11 @@ cd sdk-portable && PORTABLE_ATPROTO_PDS=http://localhost:3000 \
 #    wasm worktree), the core bundle, the web app
 cd aurora-portable && ./build-wasm-bindings-photon.sh
 cd social-app && ./matrix-sdk/build.sh
-EXPO_PUBLIC_ENV=e2e EXPO_PUBLIC_PLC_URL=http://localhost:3001 pnpm web   # :8081
+# the proxy DID is the mock appview's (dev-env/constants.ts); without it the
+# app asks the PDS to proxy to the real api.bsky.app, which answers
+# "identity unknown"
+EXPO_PUBLIC_ENV=e2e EXPO_PUBLIC_PLC_URL=http://localhost:3001 \
+  EXPO_PUBLIC_BLUESKY_PROXY_DID=did:plc:bw7ad3erl7btq6qwf66yqiov pnpm web   # :8081
 PLAYWRIGHT=../aurora-testing-portable/node_modules/playwright node matrix-sdk/e2e.mjs
 ```
 
