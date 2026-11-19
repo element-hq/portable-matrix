@@ -72,3 +72,35 @@ A boson room, two clients through one daemon (the integration test, 18 minutes e
 Setting a room up is dominated by the key posts and the invite (15 of the 18 minutes); once in,
 a message takes under a minute. Bob's keys were posted a third time, to no one's benefit: the
 repost rule answers every unknown device, and with two members each is the other's newcomer.
+
+## Without the mixnet (2026-11-19)
+
+The same katzenqt1 group and BACAP boxes on a replica reached directly: `pigeonhole_rns`' Rust
+replica behind a Reticulum TCP interface, which also pushes a box to a waiting reader. The
+replica still cannot link boxes into streams by their ids, but it (and the network) sees which
+address reads and writes what, and when: this is for comparing speeds, not a way to hide metadata.
+
+```
+portable-matrix/reticulum/up.sh         # the replica on 127.0.0.1:42450
+cd sdk-portable
+PORTABLE_PH_REPLICA=127.0.0.1:42450 cargo test -p matrix-sdk \
+  --features experimental-pigeonhole-direct,testing,sqlite --test integration pigeonhole:: -- --nocapture
+kill $(cat portable-matrix/reticulum/replica.pid)
+```
+
+The same test, two clients and a replica on one machine (loopback, so no network latency):
+
+| Step | Mixnet | Direct | What the direct time is |
+|---|---|---|---|
+| bob's voucher | 48s | 0.0s | |
+| bob in the group | 58s | 5.2s | one katzenqt1 retry (`RETRY_MS`, 5s) |
+| alice has bob's keys | 192s | 2.2s | our 2s `SETTLE` before posting keys |
+| bob has alice's keys | 278s | 0.0s | |
+| bob's invite | 200s | 0.1s | |
+| bob's Welcome, and his join | 210s | 0.1s | |
+| alice sees bob joined | 20s | 0.1s | |
+| a message, each way | 46s and 52s | 0.1s | |
+| end to end | 18 min | 9.0s | 7.4s of it the two timers above |
+
+A run stores 27 boxes of 1549 bytes. The in-memory Pigeonhole takes 25s for the same test only
+because it has no push, so every read waits out a 5s poll.

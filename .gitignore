@@ -8,3 +8,7 @@ katzenpost/src/
 katzenpost/kpclientd*
 katzenpost/client.toml
 katzenpost/kp.sock
+reticulum/src/
+reticulum/rns/
+reticulum/store/
+reticulum/replica.*
