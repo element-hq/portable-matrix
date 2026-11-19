@@ -37,7 +37,7 @@ invites it (`Photon::pigeonhole_voucher`, `pigeonhole_invite`, `pigeonhole_joine
 portable-matrix/katzenpost/up.sh        # kpclientd against the public namenlos mixnet
 cd sdk-portable
 cargo test -p matrix-sdk --features experimental-pigeonhole,testing,sqlite --test integration pigeonhole::
-PORTABLE_KP_DAEMON=$PWD/../portable-matrix/katzenpost/kp.sock cargo test ... pigeonhole:: -- --nocapture
+PORTABLE_KP_DAEMON=$PWD/../portable-matrix/katzenpost/kp.sock cargo test ... pigeonhole::test_two -- --nocapture   # one test at a time: they share the daemon
 ```
 
 Without `PORTABLE_KP_DAEMON` the test uses an in-memory Pigeonhole (26s). The daemon sends
@@ -104,3 +104,28 @@ The same test, two clients and a replica on one machine (loopback, so no network
 
 A run stores 27 boxes of 1549 bytes. The in-memory Pigeonhole takes 25s for the same test only
 because it has no push, so every read waits out a 5s poll.
+
+## Without DMLS: bare rooms (2026-11-19)
+
+`PigeonholeConfig::bare` (sdk-portable branch `9-pigeonhole-bare`, test
+`pigeonhole::test_bare`): the room keeps its DAG, auth rules and state resolution, but has no
+MLS group and no Olm. Each event is posted as it is to the katzenqt1 group, whose BACAP streams
+are then the room's only encryption; no keys are posted, there is no Welcome, and an invite is
+the room's state in one post. A comparison point, not a design: events are unsigned, so a member
+id is bound to the first stream that claims it (one device each); everyone in the group reads
+every room in it (it wants a group per room); there is no post-compromise security, removing a
+member means everyone else starting a new stream, and repair, typing and receipts are not carried.
+
+| Step | DMLS, mixnet | Bare, mixnet | Bare, direct | What a bare room posts |
+|---|---|---|---|---|
+| bob's voucher | 48s | 24s | 0.0s | |
+| bob in the group | 58s | 64s | 5.2s | |
+| each has the other's keys | 470s | none | none | |
+| bob's invite | 200s | 112s | 0.1s | the room's state (2.1 KB) and the invite event (0.4 KB) |
+| bob's Welcome, and his join | 210s | 0s | 0.1s | |
+| alice sees bob joined | 20s | 50s | 0.1s | a 0.4 KB event |
+| a message, each way | 46s and 52s | 70s and 38s | 0.1s | a 0.35 KB event |
+| end to end | 18 min | 6.0 min | 6.4s | 11 boxes, against 27 |
+
+Two thirds of the 18 minutes was setting up Olm and the MLS group. A message is one box either
+way, so it is no faster. One run each: tens of seconds between shared steps is noise.
