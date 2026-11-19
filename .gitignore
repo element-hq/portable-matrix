@@ -4,3 +4,7 @@ stalwart/data/
 traffic/
 bridge/data/
 target/
+katzenpost/src/
+katzenpost/kpclientd*
+katzenpost/client.toml
+katzenpost/kp.sock
