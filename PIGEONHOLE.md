@@ -63,12 +63,12 @@ A boson room, two clients through one daemon (the integration test, 18 minutes e
 | bob's voucher | 48s | |
 | bob in the group | 58s | |
 | alice has bob's keys | 192s | a 3.2 KB `keys` post |
-| bob has alice's keys | 278s | alice's 3.2 KB repost, queued behind nothing but slow |
+| bob has alice's keys | 278s | alice's 3.2 KB repost |
 | bob's invite | 200s | a 5 KB invite |
 | bob's Welcome, and his join | 210s | an 8 KB letter |
 | alice sees bob joined | 20s | a 1.4 KB letter |
 | a message, each way | 46s and 52s | a 1.2 KB letter |
 
-Setting a room up is dominated by the key posts and the invite (16 of the 18 minutes); once in,
+Setting a room up is dominated by the key posts and the invite (15 of the 18 minutes); once in,
 a message takes under a minute. Bob's keys were posted a third time, to no one's benefit: the
 repost rule answers every unknown device, and with two members each is the other's newcomer.
