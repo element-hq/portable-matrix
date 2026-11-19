@@ -1,0 +1,57 @@
+# Boson over the Katzenpost mixnet (Pigeonhole)
+
+An experiment: every other transport here is a pipe, this one is meant to hide metadata. A
+katzenqt1 group on Katzenpost's Pigeonhole storage stands in for the homeserver. Background:
+[Understanding Pigeonhole](https://katzenpost.network/docs/pigeonhole_explained/), the
+[group chat spec](https://katzenpost.network/docs/specs/groupchat/).
+
+## Shape
+
+A katzenqt1 group is the shared folder of `FS.md` with the mixnet under it: each member writes a
+stream of its own and reads everyone else's. Every boson item is a file posted to the group
+(`photon/portable/pigeonhole.rs`, feature `experimental-pigeonhole`, non-wasm):
+
+| Homeserver endpoint | Post |
+|---|---|
+| key uploads, cross-signing keys, signatures | `keys`: the device's directory item and fallback keys, posted 2s after they last changed, and again when an unknown device appears |
+| `/keys/query`, `/keys/claim` | answered locally from the `keys` posts read so far (a round trip would take minutes); claims get the fallback key |
+| `/sendToDevice` | `to-device`: a letter and its recipient; everyone reads it, the recipient keeps it |
+| `/sync` | the group's new lines |
+
+Joining is katzenqt1's: the joiner mints a contact voucher, hands it over out of band, a member
+invites it (`Photon::pigeonhole_voucher`, `pigeonhole_invite`, `pigeonhole_joined`).
+
+## Deliberately simple
+
+- One group carries every room of its members, so members see each other's ciphertext traffic.
+  A group per room, its streams rotated on each MLS epoch that removes someone, is the design
+  that makes MLS membership govern who can observe the room at all.
+- Posts are plain JSON files. A box holds 1549 bytes and takes about half a minute, so
+  compression or CBOR is the first speed-up.
+- Never bridge these rooms: the hub would see everything the mixnet hides.
+- The crate linked, `pigeonhole_protocols`, is AGPL-3.0-only, hence the separate feature.
+
+## Running
+
+```
+portable-matrix/katzenpost/up.sh        # kpclientd against the public namenlos mixnet
+cd sdk-portable
+cargo test -p matrix-sdk --features experimental-pigeonhole,testing,sqlite --test integration pigeonhole::
+PORTABLE_KP_DAEMON=$PWD/../portable-matrix/katzenpost/kp.sock cargo test ... pigeonhole:: -- --nocapture
+```
+
+Without `PORTABLE_KP_DAEMON` the test uses an in-memory Pigeonhole (26s). The daemon sends
+cover traffic for as long as it runs: 1.5 packets/s, about 380 MiB a day each way. Stop it with
+`kill $(cat katzenpost/kpclientd.pid)`.
+
+## Measurements (namenlos, 2026-11-19)
+
+Plain katzenqt1, two members through one daemon:
+
+| Step | Time |
+|---|---|
+| joiner mints a voucher | 84s |
+| invite until the joiner is in the group | 61s |
+| a text, one way | 25s and 79s |
+| until its sender sees it acknowledged | 86s and 160s |
+| a 2 KB file | 124s |
