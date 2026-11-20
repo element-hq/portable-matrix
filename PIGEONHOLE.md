@@ -73,6 +73,51 @@ Setting a room up is dominated by the key posts and the invite (15 of the 18 min
 a message takes under a minute. Bob's keys were posted a third time, to no one's benefit: the
 repost rule answers every unknown device, and with two members each is the other's newcomer.
 
+## A local mixnet (2026-11-20)
+
+`katzenpost/local.sh` runs a whole mixnet in docker, namenlos' shape cut to the least that still
+routes, votes and replicates, with every rate raised. It drives Katzenpost's own
+`docker/Makefile` at the revision `up.sh` pins (the first run builds images and binaries, a few
+minutes; then three more for the first consensus, which `local.sh wait` waits out).
+
+| | namenlos | local |
+|---|---|---|
+| directory authorities | 6 in the stock testnet | 3 |
+| mixes | 3 layers, several each | 3 layers, 1 each |
+| gateways, service nodes, replicas | several | 1, 1, 3 |
+| mean delay per hop (`mu`) | 1s (0.001/ms) | 20ms (0.05/ms) |
+| client send rate (`lP`, and `lL`, `lM`, `lR`) | 1 packet/s | 20 packets/s |
+| epoch | 20 minutes | 2 minutes |
+| decoy traffic | yes | none |
+
+```
+portable-matrix/katzenpost/local.sh           # up: the client daemon on 127.0.0.1:33000
+portable-matrix/katzenpost/local.sh wait      # until every node is in the consensus
+portable-matrix/katzenpost/local.sh run-ping  # 10 Sphinx round trips
+cd sdk-portable
+PORTABLE_KP_DAEMON=127.0.0.1:33000 cargo test -p matrix-sdk \
+  --features experimental-pigeonhole,testing,sqlite --test integration pigeonhole::test_two -- --nocapture
+portable-matrix/katzenpost/local.sh stop
+```
+
+It hides nothing (one machine, one mix per layer, no decoys, 20ms of mixing): it is for running
+the real protocol end to end at a bearable speed. The boson room test, 133s against 18 minutes:
+
+| Step | namenlos | local |
+|---|---|---|
+| bob's voucher | 48s | 4s |
+| bob in the group | 58s | 16s |
+| alice has bob's keys | 192s | 20s |
+| bob has alice's keys | 278s | 32s |
+| bob's invite | 200s | 22s |
+| bob's Welcome, and his join | 210s | 16s |
+| alice sees bob joined | 20s | 8s |
+| a message, each way | 46s and 52s | 6s and 8s |
+
+The steps land on multiples of 2s: what is left is mostly our own polling and katzenqt1's
+retries, not the mixnet (the direct replica below shows the floor). macOS needs nothing extra:
+the script shims the one GNU `sed -i` the Makefile uses.
+
 ## Without the mixnet (2026-11-19)
 
 The same katzenqt1 group and BACAP boxes on a replica reached directly: `pigeonhole_rns`' Rust
