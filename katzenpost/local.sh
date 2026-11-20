@@ -22,11 +22,10 @@ EOF
 chmod +x "$shim/sed"
 export PATH="$shim:$PATH"
 
-# namenlos: 3 authorities' worth of mixes per layer, mu=0.001 (1s mean per hop), clients
-# sending 1 packet/s, 20 minute epochs. Here: one mix per layer (the least a 3-layer route
-# can use), one gateway, one service node (the courier), 3 replicas and 3 authorities (the
-# least that still vote and replicate), and every rate (per ms) raised: 20ms mean per hop,
-# clients sending 20 packets/s. No decoys from mixes or gateways.
+# namenlos runs mu=0.001 (1s mean per hop), clients sending 1 packet/s, 20 minute epochs.
+# Here: one mix per layer (the least a 3-layer route can use), one gateway, one service node
+# (the courier), 3 replicas and 3 authorities, and every rate (per ms) raised: 20ms mean per
+# hop, clients sending 20 packets/s, 2 minute epochs. No decoys.
 make -C src/docker docker=docker net_name=fastnet base_port=31000 \
   auths=3 mixes=3 layers=3 gateways=1 serviceNodes=1 storageNodes=3 \
   mu=0.05 lP=0.02 lL=0.02 lM=0.02 lR=0.02 epoch_duration=2m \

@@ -80,11 +80,11 @@ routes, votes and replicates, with every rate raised. It drives Katzenpost's own
 `docker/Makefile` at the revision `up.sh` pins (the first run builds images and binaries, a few
 minutes; then three more for the first consensus, which `local.sh wait` waits out).
 
-| | namenlos | local |
+| | namenlos' parameters | local |
 |---|---|---|
-| directory authorities | 6 in the stock testnet | 3 |
-| mixes | 3 layers, several each | 3 layers, 1 each |
-| gateways, service nodes, replicas | several | 1, 1, 3 |
+| directory authorities | 6 (Katzenpost's stock testnet) | 3 |
+| mixes | 7 over 3 layers (stock) | 3, one a layer |
+| gateways, service nodes, replicas | 5, 4, 4 (stock) | 1, 1, 3 |
 | mean delay per hop (`mu`) | 1s (0.001/ms) | 20ms (0.05/ms) |
 | client send rate (`lP`, and `lL`, `lM`, `lR`) | 1 packet/s | 20 packets/s |
 | epoch | 20 minutes | 2 minutes |
