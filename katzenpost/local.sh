@@ -25,8 +25,13 @@ export PATH="$shim:$PATH"
 # namenlos runs mu=0.001 (1s mean per hop), clients sending 1 packet/s, 20 minute epochs.
 # Here: one mix per layer (the least a 3-layer route can use), one gateway, one service node
 # (the courier), 3 replicas and 3 authorities, and every rate (per ms) raised: 20ms mean per
-# hop, clients sending 20 packets/s, 2 minute epochs. No decoys.
+# hop, clients sending 20 packets/s, 2 minute epochs. Decoys are on everywhere (the Makefile's
+# default is off): a client sends 30 packets/s whether or not it has anything to say, and about
+# 215 packets/s cross each mix, some 4 held at once (see PIGEONHOLE.md for the bandwidth).
+# Arguments go to make, so `local.sh start lM=0.05` overrides a rate; a changed rate needs
+# `local.sh clean-local` first, since the configs are only generated once.
 make -C src/docker docker=docker net_name=fastnet base_port=31000 \
   auths=3 mixes=3 layers=3 gateways=1 serviceNodes=1 storageNodes=3 \
-  mu=0.05 lP=0.02 lL=0.02 lM=0.02 lR=0.02 epoch_duration=2m \
-  "${1:-start}"
+  mu=0.05 lP=0.02 lL=0.01 lM=0.02 lR=0.02 epoch_duration=2m \
+  no_decoy=false no_mixdecoy=false no_gatewaydecoy=false \
+  "${@:-start}"

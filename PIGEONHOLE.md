@@ -88,7 +88,10 @@ minutes; then three more for the first consensus, which `local.sh wait` waits ou
 | mean delay per hop (`mu`) | 1s (0.001/ms) | 20ms (0.05/ms) |
 | client send rate (`lP`, and `lL`, `lM`, `lR`) | 1 packet/s | 20 packets/s |
 | epoch | 20 minutes | 2 minutes |
-| decoy traffic | yes | none |
+| client loops (`lL`) | 0.5/s | 10/s |
+| mix loops (`lM`) | 0.5/s | 20/s |
+| courier and replica links (`lR`) | 20/s | 20/s |
+| decoy traffic | yes | yes (the Makefile's default is none) |
 
 ```
 portable-matrix/katzenpost/local.sh           # up: the client daemon on 127.0.0.1:33000
@@ -100,8 +103,9 @@ PORTABLE_KP_DAEMON=127.0.0.1:33000 cargo test -p matrix-sdk \
 portable-matrix/katzenpost/local.sh stop
 ```
 
-It hides nothing (one machine, one mix per layer, no decoys, 20ms of mixing): it is for running
-the real protocol end to end at a bearable speed. The boson room test, 133s against 18 minutes:
+It is for running the real protocol end to end at a bearable speed, not for hiding anyone (one
+machine, one client, one mix per layer). The boson room test with decoys off, 133s against 18
+minutes:
 
 | Step | namenlos | local |
 |---|---|---|
@@ -117,6 +121,52 @@ the real protocol end to end at a bearable speed. The boson room test, 133s agai
 The steps land on multiples of 2s: what is left is mostly our own polling and katzenqt1's
 retries, not the mixnet (the direct replica below shows the floor). macOS needs nothing extra:
 the script shims the one GNU `sed -i` the Makefile uses.
+
+### Cover traffic
+
+With decoys on, what each node carries, idle (bytes on its interface over 60-90s; a Sphinx
+packet is 3082 bytes):
+
+| Node | In | Out | CPU |
+|---|---|---|---|
+| client daemon | 99 kB/s (0.8 Mbit/s, 8.5 GB/day) | 190 kB/s (1.5 Mbit/s, 16.5 GB/day) | 13% of a core |
+| gateway | 370 kB/s | 280 kB/s | 19% |
+| each mix | 660 kB/s (5.3 Mbit/s, about 215 packets/s) | the same | 22% |
+| service node | 605 kB/s | the same | 24% |
+| each replica | 207 kB/s (1.7 Mbit/s) | the same | 4% |
+
+About 3.7 MB/s (29 Mbit/s) in all, against nothing when idle with decoys off. The namenlos
+daemon's cover is some 380 MiB/day each way: the cost scales with the rates, so 20 times the
+speed is about 20 to 40 times the traffic.
+
+Does it shield? The room test's real traffic is 3 packets/s from the client on average and 6.4
+in its busiest 5s, against 20 `lP` slots a second, so it always fits in slots that would
+otherwise carry a loop. Measured in 5s windows, idle (29 windows) against the test running (27):
+
+| Node, packets/s in | Idle | Test running | Decoys off, test running |
+|---|---|---|---|
+| mix1 | 218.5 (sd 17.0) | 215.2 (sd 17.7) | 5.2, from 0 |
+| gateway | 121.9 (sd 11.6) | 121.7 (sd 10.0) | 7.8, from 0.1 |
+| replica1 | 68.1 (sd 6.5) | 68.5 (sd 6.0) | 1.0, from 0 |
+
+So the volume on every link is the same whether or not anyone is talking. (The client daemon's
+own interface also carries the app's thin-client connection, so it is not a clean reading of the
+client's link: 62.0 idle, 63.6 running.) What a 20ms hold cannot give is depth of mixing: a mix
+holds throughput times delay, here 215/s x 20ms = 4.3 packets, so a packet crosses a given mix
+with no other packet in it about 0.3% of the time (e^-4.3 / 5.3). On namenlos' 1s hold the same
+4.3 takes 4.3 packets/s. To hold 10 at 20ms a mix needs 500 packets/s (1.5 MB/s), which here
+means `lM` near 0.08. What the levels have to satisfy:
+
+- `lP` above the client's busiest real rate, or real packets queue (latency, not a leak). 0.01
+  would cover this test; untested.
+- `lR` above the courier's query rate to each replica (1/s here): 0.02 is 20 times that, and is
+  kept because the replicas also jitter each reply by up to 1/`lR`.
+- `lM` and the gateway's rate (derived: `lP`+`lL` when a layer has one mix) set how full the
+  mixes are when clients are few. All of the 4.3 here is the network's own loops plus one client.
+
+The room test took 165s and 193s with decoys on against 133s and 135s off. Messages are still
+6-8s; the extra is in the set-up steps (the invite, 24s to 38s and 56s). No node logged a
+dropped packet and I did not find the cause.
 
 ## Without the mixnet (2026-11-19)
 
