@@ -1,7 +1,7 @@
 //! The folder side: a shared directory laid out as the SDK's filesystem
-//! transport expects (`FS.md`). Nothing listens on a folder, so this side
+//! transport expects (the SDK's `docs/transports/MSC-folder.md`). Nothing listens on a folder, so this side
 //! polls: it fills in the homeserver's users under their folders, keeps
-//! their one-time-key files topped up from the homeserver, and forwards
+//! KeyPackage files topped up from the homeserver, and forwards
 //! letters left for them.
 
 use std::{
@@ -26,8 +26,9 @@ const POLL: Duration = Duration::from_secs(10);
 const SETTLE: Duration = Duration::from_millis(50);
 /// How often a homeserver user's directory is re-read from the homeserver.
 const REFRESH: Duration = Duration::from_secs(15);
-/// One-time key files kept ready per homeserver device.
-const OTK_TARGET: usize = 3;
+/// KeyPackage files kept ready per homeserver user.
+const OTK_TARGET: usize = 2;
+const KEY_PACKAGE: &str = "org.matrix.experimental.fermion.v1.key_package";
 
 pub struct Folder {
     root: PathBuf,
@@ -118,23 +119,34 @@ impl Folder {
     /// Take a one-time key file of `algorithm` (rename first, so a racing
     /// claimer gets the next one), else the fallback key.
     pub fn claim(&self, user: &str, device: &str, algorithm: &str) -> Option<(String, Value)> {
-        let device_dir = user_dir(&self.root, user)?.join("devices").join(device);
-        let otk = device_dir.join("otk");
-        for name in json_names(&otk) {
-            let claimed = otk.join(format!(".claim-{}-{name}", rand::random::<u32>()));
-            if fs::rename(otk.join(&name), &claimed).is_err() {
-                continue;
-            }
-            let key = read_json::<OneTimeKey>(&claimed);
-            let _ = fs::remove_file(&claimed);
-            if let Some(k) = key
-                && k.id.split(':').next() == Some(algorithm)
-            {
-                return Some((k.id, k.key));
+        let devices = user_dir(&self.root, user)?.join("devices");
+        // `*` (a KeyPackage of the user's one leaf): any device's will do.
+        let dirs: Vec<PathBuf> = match device {
+            "*" => fs::read_dir(&devices).into_iter().flatten().flatten().map(|e| e.path()).collect(),
+            device => vec![devices.join(device)],
+        };
+        for otk in dirs.iter().map(|d| d.join("otk")) {
+            for name in json_names(&otk) {
+                // Only a key of the algorithm is taken: the SDK's files
+                // mix one-time keys and KeyPackages.
+                if read_json::<OneTimeKey>(&otk.join(&name)).is_none_or(|k| k.id.split(':').next() != Some(algorithm)) {
+                    continue;
+                }
+                let claimed = otk.join(format!(".claim-{}-{name}", rand::random::<u32>()));
+                if fs::rename(otk.join(&name), &claimed).is_err() {
+                    continue;
+                }
+                let key = read_json::<OneTimeKey>(&claimed);
+                let _ = fs::remove_file(&claimed);
+                if let Some(k) = key {
+                    return Some((k.id, k.key));
+                }
             }
         }
-        let pool = read_json::<KeyPool>(&device_dir.join("fallback.json"))?;
-        pool.claim(algorithm).map(|(id, key)| (id.clone(), key.clone()))
+        dirs.iter().find_map(|d| {
+            let pool = read_json::<KeyPool>(&d.join("fallback.json"))?;
+            pool.claim(algorithm).map(|(id, key)| (id.clone(), key.clone()))
+        })
     }
 
     /// Leave a foreign user's to-device message in each folder user's inbox.
@@ -216,15 +228,20 @@ impl Folder {
             }
             self.published.lock().unwrap().insert(user.to_owned(), (Instant::now(), compare));
         }
+        // Hadron claims one thing of a user: a KeyPackage of their one
+        // leaf, from whichever device has one. The homeserver gives them
+        // out by device, so each device's folder is kept stocked; each is
+        // taken from the homeserver ahead of its use.
         let devices: Vec<String> = read_json::<Directory>(&dir.join("devices").join("server").join("directory.json"))
             .map(|d| d.device_keys.into_keys().collect())
             .unwrap_or_default();
         for device in devices {
-            let otk = dir.join("devices").join(&device).join("otk");
+            let device = device.as_str();
+            let otk = dir.join("devices").join(device).join("otk");
             let _ = fs::create_dir_all(&otk);
             let mut have = json_names(&otk).len();
             while have < OTK_TARGET {
-                let claimed = match bridge.claim(user, &device, "signed_curve25519").await {
+                let claimed = match bridge.claim(user, device, KEY_PACKAGE).await {
                     Ok(claimed) => claimed,
                     Err(e) => {
                         warn!(%user, %device, error = %e, "claim failed");
