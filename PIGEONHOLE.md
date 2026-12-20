@@ -222,5 +222,6 @@ member means everyone else starting a new stream, and repair, typing and receipt
 | a message, each way | 46s and 52s | 70s and 38s | 0.1s | a 0.35 KB event |
 | end to end | 18 min | 6.0 min | 6.4s | 11 boxes, against 27 |
 
-Two thirds of the 18 minutes was setting up Olm and the MLS group. A message is one box either
-way, so it is no faster. One run each: tens of seconds between shared steps is noise.
+The bare room is three times quicker to set up (6 minutes against 18) because it skips what
+took two thirds of the DMLS run: posting keys for Olm and delivering the MLS Welcome. A message
+is one box either way, so it is no faster. One run each: tens of seconds between shared steps is noise.
