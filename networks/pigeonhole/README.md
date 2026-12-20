@@ -1,6 +1,7 @@
-# Hadron over Katzenpost (Pigeonhole)
+# Tachyon over Katzenpost (Pigeonhole)
 
-> **Current for hadron.** The transport is the SDK crate `matrix-sdk-portable-pigeonhole`
+> **Current.** Both kinds of Tachyon room run here: rooms the transport carries with no MLS
+> (photon-style) and hadron rooms tunnelled. The transport is the SDK crate `matrix-sdk-portable-pigeonhole`
 > (branches `matthew/transport/15-pigeonhole` to `19-pigeonhole-members`). Its design is in the
 > SDK's `docs/hadron/TRANSPORTS.md` §2.4 and the crate's `README.md`, which also has the
 > per-step timings and box counts; there is no proto-MSC yet. This file is the rigs and what
@@ -15,7 +16,7 @@ the [group chat spec](https://katzenpost.network/docs/specs/groupchat/).
 
 The crate works two ways:
 
-- **Rooms the transport carries** (no MLS): the mixnet hides who talks to whom and a group is
+- **Rooms the transport carries** (photon-style, no MLS): the mixnet hides who talks to whom and a group is
   encrypted to its members, so a room is its signed event graph posted to a group. Two users
   become contacts by a voucher one hands the other out of band; keys, invites and a room of
   two pass in the contact's group, and a larger room has a group of its own. This is what
