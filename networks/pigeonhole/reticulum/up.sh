@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build and run a Pigeonhole replica with no mixnet in front of it: pigeonhole_rns' Rust replica,
 # reached directly over a Reticulum TCP interface on 127.0.0.1:42450. Same BACAP boxes as the
-# mixnet's replicas store. Log in reticulum/replica.log. Idempotent; the store is wiped each run.
+# mixnet's replicas store. Log in networks/pigeonhole/reticulum/replica.log. Idempotent; the store is wiped each run.
 set -euo pipefail
 cd "$(dirname "$0")"
 REV=8414a6ee8e3a08a227e2b9f8f840bfe064121fcd

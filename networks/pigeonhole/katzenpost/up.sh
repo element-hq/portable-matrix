@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build and run kpclientd, the Katzenpost client daemon, against the public namenlos mixnet.
-# Thin clients dial the socket katzenpost/kp.sock (a path: macOS has no abstract sockets, and a
-# socket path must stay under 104 bytes). Log in katzenpost/kpclientd.log. Idempotent.
+# Thin clients dial the socket networks/pigeonhole/katzenpost/kp.sock (a path: macOS has no abstract sockets, and a
+# socket path must stay under 104 bytes). Log in networks/pigeonhole/katzenpost/kpclientd.log. Idempotent.
 set -euo pipefail
 cd "$(dirname "$0")"
 # The revisions katzenqt pins for namenlos.

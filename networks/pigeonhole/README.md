@@ -1,5 +1,7 @@
 # Boson over the Katzenpost mixnet (Pigeonhole)
 
+> **Current for hadron.** Hadron runs over Pigeonhole on the SDK branches `matthew/transport/15-pigeonhole` to `19-pigeonhole-members` (crate `matrix-sdk-portable-pigeonhole`); there is no proto-MSC yet, so this file is the description. The rigs are `katzenpost/` (a thin-client daemon for the namenlos mixnet: `up.sh`; a local mixnet in docker: `local.sh`) and `reticulum/` (a replica with no mixnet in front: `up.sh`). Sections dated before 2026-12 were measured with boson.
+
 An experiment: every other transport here is a pipe, this one is meant to hide metadata. A
 katzenqt1 group on Katzenpost's Pigeonhole storage stands in for the homeserver. Background:
 [Understanding Pigeonhole](https://katzenpost.network/docs/pigeonhole_explained/), the
@@ -7,7 +9,7 @@ katzenqt1 group on Katzenpost's Pigeonhole storage stands in for the homeserver.
 
 ## Shape
 
-A katzenqt1 group is the shared folder of `FS.md` with the mixnet under it: each member writes a
+A katzenqt1 group is the shared folder of `networks/folder/README.md` with the mixnet under it: each member writes a
 stream of its own and reads everyone else's. Every boson item is a file posted to the group
 (`photon/portable/pigeonhole.rs`, feature `experimental-pigeonhole`, non-wasm):
 
@@ -34,15 +36,15 @@ invites it (`Photon::pigeonhole_voucher`, `pigeonhole_invite`, `pigeonhole_joine
 ## Running
 
 ```
-portable-matrix/katzenpost/up.sh        # kpclientd against the public namenlos mixnet
+portable-matrix/networks/pigeonhole/katzenpost/up.sh        # kpclientd against the public namenlos mixnet
 cd sdk-portable
 cargo test -p matrix-sdk --features experimental-pigeonhole,testing,sqlite --test integration pigeonhole::
-PORTABLE_KP_DAEMON=$PWD/../portable-matrix/katzenpost/kp.sock cargo test ... pigeonhole::test_two -- --nocapture   # one test at a time: they share the daemon
+PORTABLE_KP_DAEMON=$PWD/../portable-matrix/networks/pigeonhole/katzenpost/kp.sock cargo test ... pigeonhole::test_two -- --nocapture   # one test at a time: they share the daemon
 ```
 
 Without `PORTABLE_KP_DAEMON` the test uses an in-memory Pigeonhole (26s). The daemon sends
 cover traffic for as long as it runs: 1.5 packets/s, about 380 MiB a day each way. Stop it with
-`kill $(cat katzenpost/kpclientd.pid)`.
+`kill $(cat networks/pigeonhole/katzenpost/kpclientd.pid)`.
 
 ## Measurements (namenlos, 2026-11-19)
 
@@ -75,7 +77,7 @@ repost rule answers every unknown device, and with two members each is the other
 
 ## A local mixnet (2026-11-20)
 
-`katzenpost/local.sh` runs a whole mixnet in docker, namenlos' shape cut to the least that still
+`networks/pigeonhole/katzenpost/local.sh` runs a whole mixnet in docker, namenlos' shape cut to the least that still
 routes, votes and replicates, with every rate raised. It drives Katzenpost's own
 `docker/Makefile` at the revision `up.sh` pins (the first run builds images and binaries, a few
 minutes; then three more for the first consensus, which `local.sh wait` waits out).
@@ -94,13 +96,13 @@ minutes; then three more for the first consensus, which `local.sh wait` waits ou
 | decoy traffic | yes | yes (the Makefile's default is none) |
 
 ```
-portable-matrix/katzenpost/local.sh           # up: the client daemon on 127.0.0.1:33000
-portable-matrix/katzenpost/local.sh wait      # until every node is in the consensus
-portable-matrix/katzenpost/local.sh run-ping  # 10 Sphinx round trips
+portable-matrix/networks/pigeonhole/katzenpost/local.sh           # up: the client daemon on 127.0.0.1:33000
+portable-matrix/networks/pigeonhole/katzenpost/local.sh wait      # until every node is in the consensus
+portable-matrix/networks/pigeonhole/katzenpost/local.sh run-ping  # 10 Sphinx round trips
 cd sdk-portable
 PORTABLE_KP_DAEMON=127.0.0.1:33000 cargo test -p matrix-sdk \
   --features experimental-pigeonhole,testing,sqlite --test integration pigeonhole::test_two -- --nocapture
-portable-matrix/katzenpost/local.sh stop
+portable-matrix/networks/pigeonhole/katzenpost/local.sh stop
 ```
 
 It is for running the real protocol end to end at a bearable speed, not for hiding anyone (one
@@ -176,11 +178,11 @@ replica still cannot link boxes into streams by their ids, but it (and the netwo
 address reads and writes what, and when: this is for comparing speeds, not a way to hide metadata.
 
 ```
-portable-matrix/reticulum/up.sh         # the replica on 127.0.0.1:42450
+portable-matrix/networks/pigeonhole/reticulum/up.sh         # the replica on 127.0.0.1:42450
 cd sdk-portable
 PORTABLE_PH_REPLICA=127.0.0.1:42450 cargo test -p matrix-sdk \
   --features experimental-pigeonhole-direct,testing,sqlite --test integration pigeonhole:: -- --nocapture
-kill $(cat portable-matrix/reticulum/replica.pid)
+kill $(cat portable-matrix/networks/pigeonhole/reticulum/replica.pid)
 ```
 
 The same test, two clients and a replica on one machine (loopback, so no network latency):

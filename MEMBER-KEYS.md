@@ -1,5 +1,7 @@
 # Member keys in boson: implementation plan
 
+> **Stale for hadron.** Written for boson (November 2026) and not kept up since. Hadron does not use member keys.
+
 Companion to DESIGN.md §3. This is the cut that gets implemented first; DESIGN.md §3 stays the destination.
 
 ## 1. The rule

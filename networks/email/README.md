@@ -1,5 +1,7 @@
 # Boson over email
 
+> **Stale for hadron.** Written for boson (November 2026) and not kept up since. There is no hadron transport for email: the SDK code is on the boson branch `matthew/portable-matrix/4-email` only, and the bridge's mail side has not been run against hadron clients.
+
 SMTP out, IMAP in, a mailbox standing in for the homeserver. Store and forward with a forty year head start, and the transport that Delta Chat already proved a messenger can live on.
 
 ## 1. Keys, the Autocrypt way
@@ -41,23 +43,23 @@ The reader keeps one IMAP session open and polls it every second (`POLL`): NOOP,
 
 ## 4. The mail server
 
-Stalwart (`stalwart/up.sh`, the v0.13 image, which has the REST admin API and a `config.toml`) is both MTA and IMAP server: it hosts `mail.localhost` (alice, bob, carol, dave, password `secret`; alice is also the domain's catch-all, so a fresh `@alice-<anything>:mail.localhost` lands in her mailbox) and `matrix.localhost`, whose catch-all is the `bridge` account. Every delivery is local, so no relaying and no DNS. Clear-text submission on `localhost:1587` and IMAP on `localhost:1143`, both PLAIN-authenticated (`config.toml` allows it, and lets the bridge send as any address; never expose this server); the admin API is `http://localhost:18080` (admin/secret).
+Stalwart (`networks/email/up.sh`, the v0.13 image, which has the REST admin API and a `config.toml`) is both MTA and IMAP server: it hosts `mail.localhost` (alice, bob, carol, dave, password `secret`; alice is also the domain's catch-all, so a fresh `@alice-<anything>:mail.localhost` lands in her mailbox) and `matrix.localhost`, whose catch-all is the `bridge` account. Every delivery is local, so no relaying and no DNS. Clear-text submission on `localhost:1587` and IMAP on `localhost:1143`, both PLAIN-authenticated (`config.toml` allows it, and lets the bridge send as any address; never expose this server); the admin API is `http://localhost:18080` (admin/secret).
 
 ## 5. The bridge
 
-`portable-bridge --imap 127.0.0.1:1143` (`PM_IMAP`) logs in as `bridge`, the catch-all for the other domains, so it reads every `bob@matrix.localhost` and sends as them (`BRIDGE.md` has the Matrix side). It keeps, in memory, the directories email users' mails carried; Synapse's `/user/keys/query` for an unknown email user becomes a `keys-request` from `bridge@matrix.localhost`, and `/user/keys/claim` a `claim-request`, each waiting up to ten seconds for the reply. A `to-device` mail for `bob@` becomes an `m.direct_to_device` EDU with a fresh message id (Synapse takes a repeated id for a replay), and Synapse's EDUs for `@alice:mail.localhost` become mails from `bob@matrix.localhost`, carrying bob's directory as read from Synapse at most every fifteen seconds. Device-list EDUs are as dead here as for XMPP (`BRIDGE.md` §2).
+`portable-bridge --imap 127.0.0.1:1143` (`PM_IMAP`) logs in as `bridge`, the catch-all for the other domains, so it reads every `bob@matrix.localhost` and sends as them (`bridge/README.md` has the Matrix side). It keeps, in memory, the directories email users' mails carried; Synapse's `/user/keys/query` for an unknown email user becomes a `keys-request` from `bridge@matrix.localhost`, and `/user/keys/claim` a `claim-request`, each waiting up to ten seconds for the reply. A `to-device` mail for `bob@` becomes an `m.direct_to_device` EDU with a fresh message id (Synapse takes a repeated id for a replay), and Synapse's EDUs for `@alice:mail.localhost` become mails from `bob@matrix.localhost`, carrying bob's directory as read from Synapse at most every fifteen seconds. Device-list EDUs are as dead here as for XMPP (`bridge/README.md` §2).
 
 ## 6. Running it
 
 ```
-portable-matrix/synapse/up.sh                       # matrix.localhost, resolves mail.localhost to the host
-portable-matrix/stalwart/up.sh                      # mail.localhost and matrix.localhost mailboxes
+portable-matrix/networks/matrix/up.sh                       # matrix.localhost, resolves mail.localhost to the host
+portable-matrix/networks/email/up.sh                      # mail.localhost and matrix.localhost mailboxes
 cd portable-matrix/bridge && PM_IMAP=127.0.0.1:1143 cargo run    # plus XMPP by default; --no-xmpp without Prosody
 cd sdk-portable && cargo build -p multiverse
 sdk-portable/target/debug/multiverse --imap 127.0.0.1:1143 --user @alice:mail.localhost mail.localhost /tmp/alice
 ```
 
-`--smtp` (default `127.0.0.1:1587`), `--mail-login` (default: the user's localpart) and `--mail-password` (default `secret`) fill in the rest. One bridge serves every side at once (`BRIDGE.md` §8). Aurora (`npm run dev` in `aurora-portable`) logs bob in on http://localhost:8028; he invites `@alice:mail.localhost`, alice presses Enter on the invite.
+`--smtp` (default `127.0.0.1:1587`), `--mail-login` (default: the user's localpart) and `--mail-password` (default `secret`) fill in the rest. One bridge serves every side at once (`bridge/README.md` §8). Aurora (`npm run dev` in `aurora-portable`) logs bob in on http://localhost:8028; he invites `@alice:mail.localhost`, alice presses Enter on the invite.
 
 Tests:
 

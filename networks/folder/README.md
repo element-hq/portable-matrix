@@ -1,5 +1,7 @@
 # Boson over a shared folder
 
+> **Stale for hadron.** Written for boson (November 2026) and not kept up since. The hadron folder transport is specified in the SDK's `docs/transports/MSC-folder.md` (crate `matrix-sdk-portable-fs`), which is the source of truth; what follows describes the boson version, and its layout and run commands differ.
+
 The dumbest store and forward there is: a directory two machines can see (Dropbox, iCloud Drive, Syncthing, a network share, or one disk) stands in for the homeserver. Nothing listens. Readers poll. If boson runs over this, it runs over anything.
 
 ## 1. Layout
@@ -35,19 +37,19 @@ Multiverse, the rust-sdk TUI in `labs/multiverse`, gained `--folder DIR --user @
 
 ## 4. The bridge
 
-`portable-bridge --folder DIR` (`PM_FOLDER`) swaps the XMPP component for a folder side; the Matrix side is unchanged (`BRIDGE.md`). With a folder there is nothing to answer a read, so the bridge materialises the homeserver's users:
+`portable-bridge --folder DIR` (`PM_FOLDER`) swaps the XMPP component for a folder side; the Matrix side is unchanged (`bridge/README.md`). With a folder there is nothing to answer a read, so the bridge materialises the homeserver's users:
 
 - A folder `users/bob@matrix.localhost` appearing (the SDK creates it the first time it asks for bob's keys) means bob is wanted. The bridge writes his directory from `/user/keys/query` as one item under a `server` device, re-read every 15 seconds and rewritten only when it changed (so readers see a device-list change only when there is one).
 - For each of bob's devices it keeps three one-time-key files ready, claiming from Synapse as they are consumed. Synapse hands out one-time keys until they run out, so a folder user's claim is a real Synapse claim one hop removed.
 - Letters left in bob's inbox become `m.direct_to_device` EDUs to Synapse. Cursors are persisted in the bridge's data directory; a user first seen with an empty inbox is remembered as such, so the first letter is never mistaken for history.
 - Synapse's to-device EDUs for `@alice:fs.localhost` become letters in alice's inbox.
 
-Device-list EDUs are as dead here as for XMPP (`BRIDGE.md` §2).
+Device-list EDUs are as dead here as for XMPP (`bridge/README.md` §2).
 
 ## 5. Running it
 
 ```
-portable-matrix/synapse/up.sh                       # matrix.localhost, resolves fs.localhost to the host
+portable-matrix/networks/matrix/up.sh                       # matrix.localhost, resolves fs.localhost to the host
 cd portable-matrix/bridge && PM_FOLDER=$PWD/../folder cargo run    # plus XMPP by default; --no-xmpp without Prosody
 cd sdk-portable && cargo build -p multiverse
 sdk-portable/target/debug/multiverse --folder portable-matrix/folder --user @alice:fs.localhost fs.localhost /tmp/alice

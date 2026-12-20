@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A local Katzenpost mixnet in docker: namenlos' shape, cut down and tuned for latency.
-#   katzenpost/local.sh          # up; thin clients dial 127.0.0.1:33000 (PORTABLE_KP_DAEMON)
-#   katzenpost/local.sh stop
+#   networks/pigeonhole/katzenpost/local.sh          # up; thin clients dial 127.0.0.1:33000 (PORTABLE_KP_DAEMON)
+#   networks/pigeonhole/katzenpost/local.sh stop
 # Drives katzenpost's own docker/Makefile at the revision up.sh pins. The first run builds the
 # images and binaries (several minutes). State lives in src/docker/fastnet.
 set -euo pipefail
@@ -27,7 +27,7 @@ export PATH="$shim:$PATH"
 # (the courier), 3 replicas and 3 authorities, and every rate (per ms) raised: 20ms mean per
 # hop, clients sending 20 packets/s, 2 minute epochs. Decoys are on everywhere (the Makefile's
 # default is off): a client sends 30 packets/s whether or not it has anything to say, and about
-# 215 packets/s cross each mix, some 4 held at once (see PIGEONHOLE.md for the bandwidth).
+# 215 packets/s cross each mix, some 4 held at once (see networks/pigeonhole/README.md for the bandwidth).
 # Arguments go to make, so `local.sh start lM=0.05` overrides a rate; a changed rate needs
 # `local.sh clean-local` first, since the configs are only generated once.
 make -C src/docker docker=docker net_name=fastnet base_port=31000 \

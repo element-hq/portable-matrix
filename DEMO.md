@@ -1,14 +1,16 @@
 # Demo: one boson room over Matrix, XMPP and email
 
+> **Stale for hadron.** Written for boson (November 2026) and not kept up since. The three-network demo of boson; the hadron equivalents are in `networks/atproto/README.md` and `networks/activitypub/README.md`.
+
 Bob in aurora on Synapse, alice in aurora on Prosody, carol in multiverse reading a mailbox; the bridge hub relays between every pair. Three wire logs show what crosses each protocol.
 
 ## 1. Bring it up
 
 ```sh
 cd portable-matrix
-./prosody/up.sh                                   # xmpp.localhost; components for the other domains
-./synapse/up.sh                                   # matrix.localhost on http://localhost:8028
-./stalwart/up.sh                                  # mail.localhost; the bridge's catch-all mailbox
+networks/xmpp/up.sh                                   # xmpp.localhost; components for the other domains
+networks/matrix/up.sh                                   # matrix.localhost on http://localhost:8028
+networks/email/up.sh                                  # mail.localhost; the bridge's catch-all mailbox
 (cd bridge && cargo run -- --imap 127.0.0.1:1143) # XMPP on by default; wire logs in bridge/traffic/
 (cd ../aurora-portable && yarn dev)               # http://localhost:5173
 (cd ../sdk-portable && cargo build -p multiverse)

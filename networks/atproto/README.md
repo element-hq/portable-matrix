@@ -1,4 +1,55 @@
-# Boson over atproto spaces
+# atproto spaces
+
+> **Current for hadron.** The wire format is specified in the SDK's
+> `docs/transports/MSC-atproto.md` (crate `matrix-sdk-portable-atproto`),
+> which is the source of truth. This file is how to run it. There is no rig
+> here: the network is the mock PDS, PLC and appview of Bluesky's social-app
+> (`pnpm e2e:mock-server`), and the client is its "Encrypted" tab
+> (`element-hq/social-app-portable-matrix`, branch
+> `matthew/portable-hadron-1`).
+
+## Running it with hadron (Tachyon)
+
+The same room with the hadron SDK in every client (2026-12-20): Bluesky's
+social-app, maser and Element X iOS (Tachyon) in one room. The bridge is
+unchanged; it never looked inside what it carries. All three clients must
+be built for the same ciphersuite (X-Wing here).
+
+```sh
+portable-matrix/networks/matrix/up.sh
+cd social-app && pnpm e2e:mock-server && curl -X POST 'localhost:1986/?users&follows&posts'
+cd portable-matrix/bridge && cargo run -- --no-xmpp --atproto-pds http://localhost:3000   # logs its DID
+
+# SDK: ~/workspace-hadron/sdk-transport, branch matthew/transport/23-activitypub-draft (or any from 20-atproto-bridge on)
+PORTABLE_ATPROTO_PDS=http://localhost:3000 PORTABLE_ATPROTO_NOTIFY=http://localhost:8450 \
+  PORTABLE_MATRIX_HS=http://localhost:8028 PORTABLE_ATPROTO_BRIDGE=did:plc:... \
+  cargo test -p matrix-sdk-portable-atproto --test atproto -- test_an_atproto_user_and_two
+
+# social-app (branch matthew/portable-hadron-1): bindings from aurora-tachyon, whose
+# rust_modules/matrix-rust-sdk is the SDK branch plus the browser build shim
+# (matthew/transport/20-atproto-bridge-wasm)
+cd aurora-tachyon && ./build-wasm-bindings-photon.sh
+cd social-app && ./matrix-sdk/build.sh
+EXPO_PUBLIC_ENV=e2e EXPO_PUBLIC_PLC_URL=http://localhost:3001 \
+  EXPO_PUBLIC_BLUESKY_PROXY_DID=did:plc:bw7ad3erl7btq6qwf66yqiov \
+  EXPO_PUBLIC_MATRIX_BRIDGE_DID=did:plc:... EXPO_PUBLIC_MATRIX_NOTIFY_URL=http://localhost:8450 pnpm web
+# a new account starts a chat with the first Matrix id and adds the rest as each speaks
+PEERS=@maser:matrix.localhost,@exi:matrix.localhost HEADED=1 KEEP=1 \
+  PLAYWRIGHT=../aurora-testing-portable/node_modules/playwright node matrix-sdk/interop.mjs
+```
+
+The Matrix clients sign in to the dev Synapse (`http://localhost:8028`): maser
+built with its `pq` feature, Tachyon in a simulator with the rig's flows
+(`~/workspace-hadron/tachyon-rig`). Leave a moment between someone joining
+and the next invite (hadron's KNOWN_ISSUES §3: an invite racing a join).
+
+## Boson over atproto spaces (stale)
+
+> **Stale for hadron.** What follows was written for boson (Step 7,
+> 2026-12-01) and is kept for its findings about spaces and its run notes
+> for aurora. Where it and the MSC differ, the MSC is right: among other
+> things the branch names, the polling intervals and "user ids are not
+> escaped" (they now are) no longer hold.
 
 Step 7: a user's PDS stands in for the homeserver, so any Bluesky account can
 hold end-to-end encrypted rooms with no Matrix server anywhere. Spaces
@@ -50,7 +101,7 @@ atproto data model has no floats and gives `$type`/`$bytes` meaning.
 
 ## Bridging to Matrix and the rest
 
-The bridge (`bridge/`, `BRIDGE.md`) has an atproto side: an account on a PDS
+The bridge (`bridge/`, `bridge/README.md`) has an atproto side: an account on a PDS
 (`bridge.test` on the dev network, made on first run) with an inbox space
 like any user's. Atproto users are `@<id>:plc.atproto.invalid` to the other
 networks, and the bridge is that domain's homeserver towards Synapse.
@@ -180,7 +231,7 @@ PLAYWRIGHT=../aurora-testing-portable/node_modules/playwright node matrix-sdk/e2
 Mixed rooms with Matrix (aurora on the dev Synapse):
 
 ```sh
-portable-matrix/synapse/up.sh                  # resolves plc.atproto.invalid to the host
+portable-matrix/networks/matrix/up.sh                  # resolves plc.atproto.invalid to the host
 cd portable-matrix/bridge && cargo run -- --no-xmpp --atproto-pds http://localhost:3000
 # its log names the bridge's DID; give it to the clients:
 #   SDK test:   PORTABLE_MATRIX_HS=http://localhost:8028 PORTABLE_ATPROTO_BRIDGE=did:plc:... (atproto::test_a_matrix_user_and_an_atproto_user_share_rooms)
@@ -189,62 +240,6 @@ cd portable-matrix/bridge && cargo run -- --no-xmpp --atproto-pds http://localho
 #   SDK tests:  PORTABLE_ATPROTO_NOTIFY=http://localhost:8450
 #   social-app: EXPO_PUBLIC_MATRIX_NOTIFY_URL=http://localhost:8450
 #   browsers:   cd aurora-portable && yarn dev; cd aurora-testing-portable && npx playwright test -c photon photon/atproto.spec.ts
-```
-
-### With hadron (Tachyon)
-
-The same room with the hadron SDK in every client (2026-12-20): Bluesky's
-social-app, maser and Element X iOS (Tachyon) in one room. The bridge is
-unchanged; it never looked inside what it carries. All three clients must
-be built for the same ciphersuite (X-Wing here).
-
-```sh
-portable-matrix/synapse/up.sh
-cd social-app && pnpm e2e:mock-server && curl -X POST 'localhost:1986/?users&follows&posts'
-cd portable-matrix/bridge && cargo run -- --no-xmpp --atproto-pds http://localhost:3000   # logs its DID
-
-# SDK: ~/workspace-hadron/sdk-transport, branch matthew/transport/20-atproto-bridge
-PORTABLE_ATPROTO_PDS=http://localhost:3000 PORTABLE_ATPROTO_NOTIFY=http://localhost:8450 \
-  PORTABLE_MATRIX_HS=http://localhost:8028 PORTABLE_ATPROTO_BRIDGE=did:plc:... \
-  cargo test -p matrix-sdk-portable-atproto --test atproto -- test_an_atproto_user_and_two
-
-# social-app (branch matthew/portable-hadron-1): bindings from aurora-tachyon, whose
-# rust_modules/matrix-rust-sdk is the SDK branch plus the browser build shim
-# (matthew/transport/20-atproto-bridge-wasm)
-cd aurora-tachyon && ./build-wasm-bindings-photon.sh
-cd social-app && ./matrix-sdk/build.sh
-EXPO_PUBLIC_ENV=e2e EXPO_PUBLIC_PLC_URL=http://localhost:3001 \
-  EXPO_PUBLIC_BLUESKY_PROXY_DID=did:plc:bw7ad3erl7btq6qwf66yqiov \
-  EXPO_PUBLIC_MATRIX_BRIDGE_DID=did:plc:... EXPO_PUBLIC_MATRIX_NOTIFY_URL=http://localhost:8450 pnpm web
-# a new account starts a chat with the first Matrix id and adds the rest as each speaks
-PEERS=@maser:matrix.localhost,@exi:matrix.localhost HEADED=1 KEEP=1 \
-  PLAYWRIGHT=../aurora-testing-portable/node_modules/playwright node matrix-sdk/interop.mjs
-```
-
-The Matrix clients sign in to the dev Synapse (`http://localhost:8028`): maser
-built with its `pq` feature, Tachyon in a simulator with the rig's flows
-(`~/workspace-hadron/tachyon-rig`). Leave a moment between someone joining
-and the next invite (hadron's KNOWN_ISSUES §3: an invite racing a join).
-
-### With ActivityPub too
-
-The bridge also has an ActivityPub side (`bridge/src/activitypub.rs`): an
-account on a Mastodon server with the portable patch (the mastodon
-checkout's `PORTABLE.md`). Alice on atproto (Bluesky's app), Bob on
-ActivityPub (Mastodon's web client, on the rig's other server) and Charlie
-on Matrix (maser) shared one room on 2026-12-20.
-
-```sh
-mastodon/portable/up.sh && mastodon/portable/new-account.sh a bridge    # the bridge's token
-docker exec portable-matrix-synapse sh -c 'grep host-gateway /etc/hosts'  # a Synapse started before this needs activitypub.invalid added beside plc.atproto.invalid
-cd portable-matrix/bridge && cargo run -- --no-xmpp --atproto-pds http://localhost:3000 \
-  --ap-server http://localhost:3080 --ap-acct bridge@a.masto.localhost --ap-token <token>
-# SDK test, a room made from each network: the atproto test's variables plus
-PORTABLE_AP_NEW_ACCOUNT=.../mastodon/portable/new-account.sh PORTABLE_AP_BRIDGE=bridge@a.masto.localhost \
-  cargo test -p matrix-sdk-portable-atproto --test atproto -- test_atproto_activitypub
-# the applications: Bob waits to be invited, Alice invites him and then Charlie
-(cd mastodon && node matrix-sdk/interop.mjs)       # prints Bob's handle
-(cd social-app && PEERS=@bob@b.masto.localhost,@charlie:matrix.localhost node matrix-sdk/interop.mjs)
 ```
 
 In aurora, invite `@<the id of did:plc:id>:plc.atproto.invalid`; in the

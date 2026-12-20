@@ -1,5 +1,7 @@
 # Portable Matrix: boson rooms tunnelled over other protocols
 
+> **Stale for hadron.** Written for boson (November 2026) and not kept up since. Hadron's model is in the SDK (`docs/hadron/DESIGN.md`, `docs/hadron/TRANSPORTS.md`); member keys as the identity (§3) were not carried into hadron.
+
 Status: design note, 2026-11-07. Nothing built. Boson is as described in `../matrix-rust-sdk-private/docs/boson/DESIGN.md` and `MSC.md`; photon's wire (invite bundles, repair) in `../matrix-rust-sdk-private/docs/photon/MSC.md`.
 
 ## 1. The question
