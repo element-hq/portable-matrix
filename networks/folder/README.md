@@ -13,6 +13,15 @@ directory will do.
 cargo test -p matrix-sdk-portable-fs      # two users chat; a second device takes up its rooms
 ```
 
-The SDK's FFI has `photon_connect_folder`. The bridge has a folder side
-(`--folder <dir>`, `../../bridge/src/folder.rs`), last run with boson and
-not yet tried with hadron clients.
+With Matrix, through the bridge's folder side (it keeps each Matrix
+device's folder stocked with KeyPackages and forwards what is left in a
+Matrix user's inbox):
+
+```sh
+../matrix/up.sh
+(cd ../../bridge && cargo run -- --no-xmpp --folder /tmp/shared)
+PORTABLE_FOLDER=/tmp/shared PORTABLE_MATRIX_HS=http://localhost:8028 \
+  cargo test -p matrix-sdk-portable-fs --test folder test_a_matrix
+```
+
+The SDK's FFI has `photon_connect_folder`.

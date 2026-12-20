@@ -361,18 +361,36 @@ async fn pep_read(bridge: &Bridge, to: Option<&Jid>, payload: Element) -> Result
             Ok(answer("server", json))
         }
         NODE_KEYS => {
-            let device = wanted.first().ok_or(DefinedCondition::ItemNotFound)?;
-            let claimed = bridge.claim(&user, device, "signed_curve25519").await.map_err(|e| {
-                warn!(%user, %device, error = %e, "keys claim failed");
-                DefinedCondition::InternalServerError
-            })?;
-            let pool = claimed.map(|(id, key)| KeyPool::of_claimed(&id, &key)).unwrap_or_default();
-            let json = serde_json::to_value(&pool).map_err(|_| DefinedCondition::InternalServerError)?;
-            Ok(answer(device, json))
+            // Hadron claims one thing: a KeyPackage of the user's one leaf,
+            // from a named device or (no item named) from whichever has
+            // one. The other side gives them out by device.
+            let devices: Vec<String> = match wanted.first() {
+                Some(device) => vec![device.clone()],
+                None => bridge
+                    .directory(&user)
+                    .await
+                    .map(|d| d.device_keys.into_keys().collect())
+                    .unwrap_or_default(),
+            };
+            for device in &devices {
+                let claimed = bridge.claim(&user, device, KEY_PACKAGE).await.map_err(|e| {
+                    warn!(%user, %device, error = %e, "keys claim failed");
+                    DefinedCondition::InternalServerError
+                })?;
+                if let Some((id, key)) = claimed {
+                    let pool = KeyPool::of_claimed(&id, &key);
+                    let json = serde_json::to_value(&pool).map_err(|_| DefinedCondition::InternalServerError)?;
+                    return Ok(answer(device, json));
+                }
+            }
+            let empty = serde_json::to_value(KeyPool::default()).map_err(|_| DefinedCondition::InternalServerError)?;
+            Ok(answer(devices.first().map_or("server", String::as_str), empty))
         }
         _ => Err(DefinedCondition::ItemNotFound),
     }
 }
+
+const KEY_PACKAGE: &str = "org.matrix.experimental.fermion.v1.key_package";
 
 /// An XMPP user's `<pm>` for a foreign user: one to-device message, routed.
 async fn handle_message(bridge: Arc<Bridge>, message: Message) {

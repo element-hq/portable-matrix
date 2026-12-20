@@ -371,6 +371,13 @@ impl Bridge {
                 },
             }],
         });
+        // A homeserver takes one transaction at a time from an origin and
+        // answers 429 to a second (Synapse: "Too many concurrent
+        // transactions"); sides that relay as they receive would send several.
+        // ponytail: one lock for every origin; a lock per origin if the
+        // homeserver ever becomes the bottleneck.
+        static SENDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _one_at_a_time = SENDING.lock().await;
         self.federation(&origin, "PUT", &format!("/_matrix/federation/v1/send/{txn}"), Some(body)).await?;
         Ok(())
     }
