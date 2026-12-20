@@ -9,7 +9,7 @@ katzenqt1 group on Katzenpost's Pigeonhole storage stands in for the homeserver.
 
 ## Shape
 
-A katzenqt1 group is the shared folder of `networks/folder/README.md` with the mixnet under it: each member writes a
+A katzenqt1 group is the shared folder of the folder transport (`FS.md` on the branch `boson`; the SDK's `MSC-folder.md`) with the mixnet under it: each member writes a
 stream of its own and reads everyone else's. Every boson item is a file posted to the group
 (`photon/portable/pigeonhole.rs`, feature `experimental-pigeonhole`, non-wasm):
 
