@@ -1,7 +1,7 @@
 //! The email side: a mailbox on the mail server that is the catch-all for
 //! the foreign domains, so `bob@matrix.localhost` and `alice@xmpp.localhost`
-//! are read and written by the bridge (`EMAIL.md`). Keys travel the Autocrypt way, as the SDK's
-//! email transport expects: every mail carries its sender's directory, and
+//! are read and written by the bridge (`networks/email/README.md`; the mails are the SDK's
+//! `docs/transports/MSC-email.md`). Keys travel the Autocrypt way: every mail carries its sender's directory, and
 //! keys and claims are request mails answered by reply mails.
 
 use std::{
@@ -34,7 +34,11 @@ const WAIT: Duration = Duration::from_secs(10);
 const RECONNECT: Duration = Duration::from_secs(3);
 /// How often a foreign user's directory is re-read from their side.
 const REFRESH: Duration = Duration::from_secs(15);
-const SUBJECT: &str = "boson";
+const SUBJECT: &str = "hadron";
+/// How often a mail is offered to the SMTP server: more than the
+/// connections the pool keeps, since a server takes only so many mails on
+/// one connection and the pool drops one that failed.
+const SEND_TRIES: usize = 12;
 /// The device the bridge speaks as for a foreign user.
 const DEVICE: &str = "server";
 
@@ -46,9 +50,11 @@ enum Kind {
     Keys,
     ClaimRequest,
     Claim,
+    /// What a mail user sends themselves: never ours to act on.
+    AccountData,
 }
 
-/// The body of a boson mail (the SDK's `Envelope`).
+/// The body of a mail (the SDK's `Envelope`).
 #[derive(Debug, Serialize, Deserialize)]
 struct Envelope {
     #[serde(rename = "type")]
@@ -147,9 +153,13 @@ impl Email {
             .body(serde_json::to_string(envelope)?)
             .map_err(|x| e(&x))?;
         tap::log(Proto::Email, Dir::Out, &format!("SMTP {from} -> {to}"), &readable(&mail.formatted()));
-        if let Err(first) = self.smtp.send(mail.clone()).await {
-            debug!(error = %first, "send failed, retrying");
-            self.smtp.send(mail).await.map_err(|x| e(&x))?;
+        let mut tries = 0;
+        while let Err(failed) = self.smtp.send(mail.clone()).await {
+            tries += 1;
+            if tries == SEND_TRIES {
+                return Err(e(&failed));
+            }
+            debug!(error = %failed, "send failed, retrying");
         }
         debug!(%from, %to, kind = ?envelope.kind, "mail sent");
         Ok(())
@@ -260,7 +270,7 @@ impl Email {
         let envelope: Envelope = match serde_json::from_str(&body) {
             Ok(e) => e,
             Err(e) => {
-                debug!(%sender, error = %e, "not a boson mail");
+                debug!(%sender, error = %e, "not a hadron mail");
                 return;
             }
         };
@@ -322,6 +332,7 @@ impl Email {
                     warn!(%sender, error = %e, "claim not answered");
                 }
             }
+            Kind::AccountData => {}
             Kind::Keys | Kind::Claim => {
                 let tx = envelope.reply.as_ref().and_then(|id| self.pending.lock().unwrap().remove(id));
                 if let Some(tx) = tx {

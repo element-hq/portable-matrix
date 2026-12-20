@@ -15,7 +15,8 @@ documents here are run notes and history.
 | ActivityPub | [`networks/activitypub`](networks/activitypub/README.md): run notes (the rig is in `mastodon-portable-matrix`) | `MSC-activitypub.md` | current, bridged |
 | XMPP | [`networks/xmpp`](networks/xmpp/README.md): Prosody | `MSC-xmpp.md` | current; the bridge's side last run with boson |
 | Katzenpost (Pigeonhole) | [`networks/pigeonhole`](networks/pigeonhole/README.md): a client daemon for the public mixnet, a local mixnet, and what was measured on them | none yet (`docs/hadron/TRANSPORTS.md` §2.4) | current: both photon-style rooms (no MLS) and hadron rooms; never bridged |
-| shared folder | no rig: any directory | `MSC-folder.md` | current |
+| shared folder | [`networks/folder`](networks/folder/README.md): notes (no rig: any directory) | `MSC-folder.md` | current; the bridge's side last run with boson |
+| email | [`networks/email`](networks/email/README.md): Stalwart | `MSC-email.md` | current, bridged |
 | iroh (a direct route) | no rig | `MSC-iroh.md` | current |
 
 - [`bridge/`](bridge/README.md): the hub. To a Matrix homeserver it is the
@@ -27,9 +28,9 @@ documents here are run notes and history.
 
 Everything written for boson (November 2026) and not carried into hadron is
 on the branch `boson`, in the layout the repository had then: the design
-note (`DESIGN.md`), member keys (`MEMBER-KEYS.md`), the email transport and
-its Stalwart rig (`EMAIL.md`, `stalwart/`), the three-network demo
+note (`DESIGN.md`), member keys (`MEMBER-KEYS.md`), the boson email
+transport (`EMAIL.md`), the three-network demo
 (`DEMO.md`), and the boson notes for the folder (`FS.md`), atproto
 (`ATPROTO.md`) and Pigeonhole (`PIGEONHOLE.md`, with the bare replica rig
-`reticulum/`) transports. The bridge's XMPP, folder and mail sides are
+`reticulum/`) transports. The bridge's XMPP and folder sides are
 still in `bridge/` here, last run with boson.
