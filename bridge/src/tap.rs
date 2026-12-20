@@ -12,6 +12,7 @@ pub enum Proto {
     Xmpp,
     Email,
     Atproto,
+    Activitypub,
 }
 
 #[derive(Clone, Copy)]
@@ -36,6 +37,7 @@ pub fn log(proto: Proto, dir: Dir, title: &str, body: &str) {
         Proto::Xmpp => ("xmpp", "35"),
         Proto::Email => ("email", "33"),
         Proto::Atproto => ("atproto", "36"),
+        Proto::Activitypub => ("activitypub", "34"),
     };
     let arrow = match dir {
         Dir::In => "<<< in ",

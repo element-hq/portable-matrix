@@ -383,9 +383,10 @@ impl Atproto {
         })
         .to_string();
         if last != Some(compare.as_str()) {
-            // ponytail: a user id with characters a record key cannot hold
-            // needs escaping here and in the SDK.
-            self.put(FOREIGN, &user[1..], &record).await?;
+            // A record key cannot hold `=`, `/` or `+`, which a user id
+            // can; `~` is in no user id. The SDK does the same.
+            let rkey = user[1..].replace('=', "~e").replace('/', "~s").replace('+', "~p");
+            self.put(FOREIGN, &rkey, &record).await?;
             info!(%user, devices = record.directory.device_keys.len(), "directory published");
         }
         Ok(compare)
@@ -519,7 +520,10 @@ impl Atproto {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|r| Some(format!("@{}", r["uri"].as_str()?.rsplit('/').next()?)))
+            .filter_map(|r| {
+                let rkey = r["uri"].as_str()?.rsplit('/').next()?;
+                Some(format!("@{}", rkey.replace("~e", "=").replace("~s", "/").replace("~p", "+")))
+            })
             .collect())
     }
 }

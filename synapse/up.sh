@@ -22,7 +22,7 @@ if [ ! -f "$DATA/signing.key" ]; then
 fi
 docker rm -f $NAME >/dev/null 2>&1 || true
 docker run -d --name $NAME -p 8028:8008 -p 8449:8448 \
-  --add-host xmpp.localhost:host-gateway --add-host fs.localhost:host-gateway --add-host mail.localhost:host-gateway --add-host plc.atproto.invalid:host-gateway \
+  --add-host xmpp.localhost:host-gateway --add-host fs.localhost:host-gateway --add-host mail.localhost:host-gateway --add-host plc.atproto.invalid:host-gateway --add-host activitypub.invalid:host-gateway \
   -v "$DATA:/data" "$IMAGE" >/dev/null
 for _ in $(seq 1 60); do
   curl -s -o /dev/null http://localhost:8028/_matrix/client/versions 2>/dev/null && { echo "synapse up: http://localhost:8028 (matrix.localhost)"; exit 0; }

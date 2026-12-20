@@ -6,6 +6,7 @@
 //! `@alice:xmpp.localhost`, `@bob:matrix.localhost` and
 //! `@carol:mail.localhost` share a room. See `portable-matrix/BRIDGE.md`.
 
+mod activitypub;
 mod atproto;
 mod email;
 mod folder;
@@ -81,6 +82,18 @@ struct Args {
     /// who it is must be addressed to `did:web` of this host.
     #[arg(long, env = "PM_NOTIFY_URL", default_value = "http://localhost:8450")]
     notify_url: String,
+    /// Bridge ActivityPub too: the Mastodon server (with the portable
+    /// patch) the bridge has an account on, as that server's API is reached.
+    #[arg(long, env = "PM_AP_SERVER")]
+    ap_server: Option<String>,
+    /// The bridge's handle there, `bridge@example.social`.
+    #[arg(long, env = "PM_AP_ACCT", default_value = "")]
+    ap_acct: String,
+    /// An OAuth token of that account (`read write`).
+    #[arg(long, env = "PM_AP_TOKEN", default_value = "")]
+    ap_token: String,
+    #[arg(long, env = "PM_AP_DOMAIN", default_value = "activitypub.invalid")]
+    ap_domain: String,
     /// Holds the signing key across runs (the homeserver caches it).
     #[arg(long, env = "PM_DATA", default_value = "data")]
     data: PathBuf,
@@ -107,6 +120,7 @@ pub enum Side {
     Folder(folder::Folder),
     Email(email::Email),
     Atproto(atproto::Atproto),
+    Activitypub(activitypub::Activitypub),
 }
 
 /// `example.org` of `@alice:example.org`.
@@ -149,6 +163,7 @@ impl Bridge {
             Side::Folder(f) => Ok(f.directory(user)),
             Side::Email(e) => e.directory(self, user).await,
             Side::Atproto(a) => a.directory(user).await,
+            Side::Activitypub(a) => a.directory(user).await,
         }
     }
 
@@ -169,6 +184,7 @@ impl Bridge {
             Side::Folder(f) => Ok(f.claim(user, device, algorithm)),
             Side::Email(e) => e.claim(self, user, device, algorithm).await,
             Side::Atproto(a) => a.claim(user, device, algorithm).await,
+            Side::Activitypub(a) => a.claim(user, device, algorithm).await,
         }
     }
 
@@ -193,6 +209,7 @@ impl Bridge {
                 Side::Folder(f) => f.deliver(sender, ev_type, &mine),
                 Side::Email(e) => e.deliver(self, sender, ev_type, &mine).await,
                 Side::Atproto(a) => a.deliver(sender, ev_type, &mine).await,
+                Side::Activitypub(a) => a.deliver(sender, ev_type, &mine).await,
             }
         }
     }
@@ -246,6 +263,7 @@ async fn main() {
         foreign.extend(args.folder.is_some().then(|| args.folder_domain.clone()));
         foreign.extend(args.imap.is_some().then(|| args.mail_domain.clone()));
         foreign.extend(args.atproto_pds.is_some().then(|| args.atproto_domain.clone()));
+        foreign.extend(args.ap_server.is_some().then(|| args.ap_domain.clone()));
         let (xmpp, rxs) = xmpp::Xmpp::new(&foreign);
         components = rxs;
         sides.push((args.xmpp_domain.clone(), Side::Xmpp(xmpp)));
@@ -268,6 +286,11 @@ async fn main() {
             args.notify_url.trim_end_matches('/').to_owned(),
         );
         sides.push((args.atproto_domain.clone(), Side::Atproto(side)));
+    }
+    if let Some(server) = &args.ap_server {
+        let side =
+            activitypub::Activitypub::new(server, args.ap_acct.clone(), args.ap_token.clone(), args.ap_domain.clone(), &args.data);
+        sides.push((args.ap_domain.clone(), Side::Activitypub(side)));
     }
     let bridge = Arc::new(Bridge {
         peer_name: args.peer_name.parse().expect("peer name"),
@@ -296,6 +319,9 @@ async fn main() {
                 let relay = Arc::new(notify::Relay::new(&args.notify_url, &args.atproto_plc));
                 tokio::spawn(notify::serve(relay.clone(), args.notify_listen));
                 tokio::spawn(atproto::run(bridge.clone(), domain.clone(), relay));
+            }
+            Side::Activitypub(_) => {
+                tokio::spawn(activitypub::run(bridge.clone(), domain.clone()));
             }
             Side::Xmpp(_) => {
                 for (foreign, rx) in std::mem::take(&mut components) {
