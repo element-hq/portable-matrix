@@ -243,8 +243,8 @@ cd portable-matrix/bridge && cargo run -- --no-xmpp --atproto-pds http://localho
 PORTABLE_AP_NEW_ACCOUNT=.../mastodon/portable/new-account.sh PORTABLE_AP_BRIDGE=bridge@a.masto.localhost \
   cargo test -p matrix-sdk-portable-atproto --test atproto -- test_atproto_activitypub
 # the applications: Bob waits to be invited, Alice invites him and then Charlie
-(cd mastodon && node matrix-sdk/interop.mjs)       # prints Bob's Matrix ID
-(cd social-app && PEERS=<Bob's ID>,@charlie:matrix.localhost node matrix-sdk/interop.mjs)
+(cd mastodon && node matrix-sdk/interop.mjs)       # prints Bob's handle
+(cd social-app && PEERS=@bob@b.masto.localhost,@charlie:matrix.localhost node matrix-sdk/interop.mjs)
 ```
 
 In aurora, invite `@<the id of did:plc:id>:plc.atproto.invalid`; in the
