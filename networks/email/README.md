@@ -1,8 +1,7 @@
 # Email (SMTP and IMAP)
 
 > **Current for hadron.** The wire format is specified in the SDK's
-> `docs/transports/MSC-email.md` (crate `matrix-sdk-portable-email`, branch
-> `matthew/transport/24-email`), which is the source of truth. The boson
+> `docs/transports/MSC-email.md` (crate `matrix-sdk-portable-email`), which is the source of truth. The boson
 > version is `EMAIL.md` on the branch `boson`.
 
 A mailbox stands in for the homeserver, on an unmodified mail server. Keys

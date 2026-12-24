@@ -1,10 +1,9 @@
 # Tachyon over Katzenpost (Pigeonhole)
 
 > **Current.** Both kinds of Tachyon room run here: rooms the transport carries with no MLS
-> (photon-style) and hadron rooms tunnelled. The transport is the SDK crate `matrix-sdk-portable-pigeonhole`
-> (branches `matthew/transport/15-pigeonhole` to `19-pigeonhole-members`). Its design is in the
+> (photon-style) and hadron rooms tunnelled. The transport is the SDK crate `matrix-sdk-portable-pigeonhole`. Its design is in the
 > SDK's `docs/hadron/TRANSPORTS.md` §2.4 and the crate's `README.md`, which also has the
-> per-step timings and box counts; there is no proto-MSC yet. This file is the rigs and what
+> per-step timings and box counts; the proto-MSC is `docs/transports/MSC-pigeonhole.md`. This file is the rigs and what
 > was measured on them. The boson version (and its comparisons with a bare replica and with
 > rooms without DMLS) is `PIGEONHOLE.md` on the branch `boson`.
 

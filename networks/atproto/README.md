@@ -20,14 +20,13 @@ portable-matrix/networks/matrix/up.sh
 cd social-app && pnpm e2e:mock-server && curl -X POST 'localhost:1986/?users&follows&posts'
 cd portable-matrix/bridge && cargo run -- --no-xmpp --atproto-pds http://localhost:3000   # logs its DID
 
-# SDK: ~/workspace-hadron/sdk-transport, branch matthew/transport/23-activitypub-draft (or any from 20-atproto-bridge on)
+# SDK: https://github.com/element-hq/matrix-rust-sdk-tachyon, branch matthew/tachyon
 PORTABLE_ATPROTO_PDS=http://localhost:3000 PORTABLE_ATPROTO_NOTIFY=http://localhost:8450 \
   PORTABLE_MATRIX_HS=http://localhost:8028 PORTABLE_ATPROTO_BRIDGE=did:plc:... \
   cargo test -p matrix-sdk-portable-atproto --test atproto -- test_an_atproto_user_and_two
 
-# social-app (branch matthew/portable-hadron-1): bindings from aurora-tachyon, whose
-# rust_modules/matrix-rust-sdk is the SDK branch plus the browser build shim
-# (matthew/transport/20-atproto-bridge-wasm)
+# social-app fork: bindings from aurora's matthew/tachyon branch, whose
+# rust_modules/matrix-rust-sdk is the SDK's matthew/tachyon-wasm (see aurora's README)
 cd aurora-tachyon && ./build-wasm-bindings-photon.sh
 cd social-app && ./matrix-sdk/build.sh
 EXPO_PUBLIC_ENV=e2e EXPO_PUBLIC_PLC_URL=http://localhost:3001 \
@@ -39,8 +38,7 @@ PEERS=@maser:matrix.localhost,@exi:matrix.localhost HEADED=1 KEEP=1 \
 ```
 
 The Matrix clients sign in to the dev Synapse (`http://localhost:8028`): maser
-built with its `pq` feature, Tachyon in a simulator with the rig's flows
-(`~/workspace-hadron/tachyon-rig`). Leave a moment between someone joining
+built with its `pq` feature, Tachyon in a simulator. Leave a moment between someone joining
 and the next invite (hadron's KNOWN_ISSUES §3: an invite racing a join).
 
 ## Boson
