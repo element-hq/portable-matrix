@@ -5,7 +5,7 @@
 > which is the source of truth. This file is how to run it. There is no rig
 > here: the network is the mock PDS, PLC and appview of Bluesky's social-app
 > (`pnpm e2e:mock-server`), and the client is its "Encrypted" tab
-> (`element-hq/social-app-portable-matrix`, branch
+> ([social-app-portable-matrix](https://github.com/element-hq/social-app-portable-matrix), branch
 > `matthew/portable-hadron-1`).
 
 ## Running it with hadron (Tachyon)

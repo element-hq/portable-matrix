@@ -4,7 +4,7 @@
 > `docs/transports/MSC-activitypub.md` (crate
 > `matrix-sdk-portable-activitypub`), which is the source of truth. There is
 > no rig here: it is two federating Mastodon servers with the portable patch,
-> in `element-hq/mastodon-portable-matrix` (branch
+> in [mastodon-portable-matrix](https://github.com/element-hq/mastodon-portable-matrix) (branch
 > `matthew/portable-hadron-1`, `PORTABLE.md` and `portable/up.sh` there),
 > whose web client has the "Encrypted" column. There never was a boson
 > version.
